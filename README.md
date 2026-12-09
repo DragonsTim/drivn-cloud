@@ -1,0 +1,22 @@
+# Drivn
+
+A lightweight, self-hosted cloud drive. One Docker container, Google Drive-like web app, built-in document viewers.
+
+> **Status:** early planning. Nothing to install yet.
+
+## Goals
+
+- **Lightweight:** the core should run in under ~100 MB of RAM, even on a Raspberry Pi or a small VPS.
+- **Simple setup:** one container, one `docker-compose.yml`, ready in minutes.
+- **Great web app:** fast and modern, with drag & drop, keyboard shortcuts, dark mode and previews.
+- **Built-in viewers:** PDF, DOCX, XLSX, PPTX, images, video, audio, Markdown and code, right in the browser.
+- **Optional office editing:** Collabora or OnlyOffice via WOPI as a separate module, so the core stays small.
+
+Desktop and mobile sync clients come later, once the web app is solid.
+
+## Roadmap
+
+1. **Core MVP:** login, users, upload/download, folders, rename/move/delete, trash, search, Docker image
+2. **Preview & sharing:** in-browser viewers, share links (password, expiry), thumbnails
+3. **Office module:** WOPI integration with Collabora or OnlyOffice
+4. **Later:** WebDAV, sync clients, S3 storage, versioning
