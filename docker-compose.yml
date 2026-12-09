@@ -40,4 +40,6 @@ services:
       - "9980:80"
     environment:
       WOPI_ENABLED: "true"
+      # Drivn is on the private compose network; allow ONLYOFFICE to fetch documents from it.
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
     restart: unless-stopped

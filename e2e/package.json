@@ -1,0 +1,12 @@
+{
+	"name": "drivn-e2e",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "playwright test"
+	},
+	"devDependencies": {
+		"@playwright/test": "^1.65.2",
+		"jszip": "^3.10.2"
+	}
+}

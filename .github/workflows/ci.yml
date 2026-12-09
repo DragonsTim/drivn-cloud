@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/drivn
+  RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -30,18 +34,135 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
-  docker:
+  # Builds the image natively on amd64 and arm64 runners and smoke-tests each one.
+  # On release tags the tested build is pushed by digest; `release` joins them into one tag.
+  image:
     needs: test
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: drivn-test
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.arch }},mode=max
+      - name: Smoke-test the image
+        run: .github/smoke-test.sh drivn-test
+      - uses: docker/login-action@v3
+        if: env.RELEASE == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push by digest (same build, from cache)
+        id: push
+        if: env.RELEASE == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.arch }}
+      - name: Save digest
+        if: env.RELEASE == 'true'
+        run: |
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+      - uses: actions/upload-artifact@v4
+        if: env.RELEASE == 'true'
+        with:
+          name: digest-${{ matrix.arch }}
+          path: /tmp/digests/*
+          retention-days: 1
+
+  # Real office servers: open a DOCX in the browser, type, save, read the text back.
+  office-e2e:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - office: collabora
+            office_url: http://collabora:9980
+          - office: onlyoffice
+            office_url: http://onlyoffice:80
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}:latest
+          cache-from: type=gha,scope=amd64
+      - name: Start Drivn with ${{ matrix.office }}
+        run: |
+          cat > .env <<EOF
+          DRIVN_ADMIN_USER=admin
+          DRIVN_ADMIN_PASSWORD=e2e-test-pass
+          DRIVN_OFFICE_URL=${{ matrix.office_url }}
+          DRIVN_OFFICE_PUBLIC_URL=http://localhost:9980
+          EOF
+          docker compose --profile ${{ matrix.office }} up -d --no-build
+          for i in $(seq 1 60); do curl -sf localhost:8080/api/health >/dev/null && break; sleep 2; done
+          for i in $(seq 1 150); do curl -sf localhost:9980/hosting/discovery >/dev/null && break; sleep 2; done
+          curl -sf localhost:9980/hosting/discovery | grep -o '<proof-key[^>]*' | cut -c1-80
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - name: Run browser test
+        working-directory: e2e
+        env:
+          DRIVN_ADMIN_USER: admin
+          DRIVN_ADMIN_PASSWORD: e2e-test-pass
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test
+      - name: Server logs
+        if: always()
+        run: docker compose --profile ${{ matrix.office }} logs --no-color --tail 300
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-${{ matrix.office }}
+          path: e2e/test-results
+          retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [image, office-e2e]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digest-*
+          merge-multiple: true
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
-        if: startsWith(github.ref, 'refs/tags/v')
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -49,24 +170,15 @@ jobs:
       - uses: docker/metadata-action@v5
         id: meta
         with:
-          images: ghcr.io/${{ github.repository_owner }}/drivn
+          images: ${{ env.IMAGE }}
           tags: |
             type=semver,pattern={{version}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
-      # Pushes and PRs only check that the image builds (amd64); release tags publish amd64 + arm64.
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: ${{ startsWith(github.ref, 'refs/tags/v') && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
-          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
-          load: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-          tags: ${{ steps.meta.outputs.tags || 'drivn-test' }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: Smoke-test the image
-        if: "!startsWith(github.ref, 'refs/tags/v')"
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+      - name: Publish multi-arch tag
+        working-directory: /tmp/digests
         run: |
-          docker run -d --name drivn -p 8080:8080 drivn-test
-          for i in $(seq 1 30); do curl -sf localhost:8080/api/health && exit 0; sleep 1; done
-          docker logs drivn; exit 1
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf "$IMAGE@sha256:%s " *)
+          docker buildx imagetools inspect "$IMAGE:latest"
