@@ -27,6 +27,9 @@ services:
         --o:ssl.enable=false
         --o:ssl.termination=false
         --o:net.frame_ancestors=${DRIVN_PUBLIC_HOST:-localhost:8080}
+    # The image ships without a WOPI proof key, and Drivn refuses unsigned requests:
+    # generate one on start (a new key after recreation is fine, Drivn refetches discovery).
+    entrypoint: ["/bin/bash", "-c", "coolconfig generate-proof-key >/dev/null 2>&1; exec /start-collabora-online.sh"]
     cap_add:
       - MKNOD
     restart: unless-stopped
@@ -40,6 +43,8 @@ services:
       - "9980:80"
     environment:
       WOPI_ENABLED: "true"
-      # Drivn is on the private compose network; allow ONLYOFFICE to fetch documents from it.
+      # ONLYOFFICE 10+ only talks WOPI to hosts named in a rule; Drivn is "drivn" on the
+      # private compose network.
+      IP_FILTER_RULES: "allow drivn; allow *"
       ALLOW_PRIVATE_IP_ADDRESS: "true"
     restart: unless-stopped
