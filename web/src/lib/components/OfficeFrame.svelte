@@ -32,6 +32,10 @@
 {/if}
 
 <style>
+	/* only carries the token POST; must not take space in flex layouts */
+	form {
+		display: none;
+	}
 	iframe {
 		width: 100%;
 		height: 100%;

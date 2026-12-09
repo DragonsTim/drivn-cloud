@@ -18,6 +18,12 @@
 	let order = $state([]);
 
 	const url = (item, download = false) => `${base}/files/${item.id}/content${download ? '?download=true' : ''}`;
+	const zipUrl = (sel) => `${base}/zip?ids=${sel.map((i) => i.id).join(',')}`;
+	function download(sel) {
+		const a = document.createElement('a');
+		a.href = sel.length === 1 && !sel[0].is_dir ? url(sel[0], true) : zipUrl(sel);
+		a.click();
+	}
 	const files = $derived(order.filter((i) => !i.is_dir));
 	const folder = $derived(trail.at(-1)?.id ?? info?.item?.id);
 
@@ -85,12 +91,13 @@
 					<ChevronRight size={18} />
 					<button onclick={() => (trail = trail.slice(0, i + 1))}>{t.name}</button>
 				{/each}
+				<a class="btn zip" href={zipUrl([trail.at(-1) ?? info.item])}><Download size={16} /> Download all</a>
 			</nav>
 			<FileBrowser
 				{items}
 				onopen={open}
-				thumb={(i) => (i.mime?.startsWith('image/') ? `${base}/files/${i.id}/thumbnail` : null)}
-				actions={(sel) => sel.some((i) => !i.is_dir) ? [{ label: 'Download', icon: Download, run: (s) => s.filter((i) => !i.is_dir).forEach((f) => window.open(url(f, true))) }] : []}
+				thumb={(i) => (i.mime?.startsWith('image/') || i.mime === 'application/pdf' ? `${base}/files/${i.id}/thumbnail` : null)}
+				actions={(sel) => [{ label: sel.length > 1 || sel[0].is_dir ? 'Download as ZIP' : 'Download', icon: Download, run: download }]}
 				empty="This folder is empty"
 				bind:order
 			/>
@@ -102,6 +109,10 @@
 </div>
 
 <style>
+	.zip {
+		margin-left: auto;
+		text-decoration: none;
+	}
 	.public {
 		min-height: 100vh;
 		display: flex;

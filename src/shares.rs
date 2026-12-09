@@ -114,6 +114,7 @@ async fn delete_link(State(state): State<AppState>, user: User, Path(id): Path<i
 struct Share {
     user_id: i64,
     username: String,
+    can_edit: bool,
 }
 
 async fn list_shares(
@@ -124,7 +125,7 @@ async fn list_shares(
     files::get_owned(&state.db, &user, id).await?;
     Ok(Json(
         sqlx::query_as(
-            "SELECT u.id AS user_id, u.username FROM user_shares s JOIN users u ON u.id = s.user_id
+            "SELECT u.id AS user_id, u.username, s.can_edit FROM user_shares s JOIN users u ON u.id = s.user_id
              WHERE s.file_id = ? ORDER BY u.username",
         )
         .bind(id)
@@ -136,6 +137,8 @@ async fn list_shares(
 #[derive(Deserialize)]
 struct NewShare {
     username: String,
+    #[serde(default)]
+    can_edit: bool,
 }
 
 async fn add_share(
@@ -153,14 +156,20 @@ async fn add_share(
     if target.0 == user.id {
         return Err(bad("you already own this item"));
     }
-    sqlx::query("INSERT OR IGNORE INTO user_shares (file_id, user_id) VALUES (?, ?)")
-        .bind(id)
-        .bind(target.0)
-        .execute(&state.db)
-        .await?;
+    // Sharing again with the same user changes their role.
+    sqlx::query(
+        "INSERT INTO user_shares (file_id, user_id, can_edit) VALUES (?, ?, ?)
+         ON CONFLICT (file_id, user_id) DO UPDATE SET can_edit = excluded.can_edit",
+    )
+    .bind(id)
+    .bind(target.0)
+    .bind(body.can_edit)
+    .execute(&state.db)
+    .await?;
     Ok(Json(Share {
         user_id: target.0,
         username: target.1,
+        can_edit: body.can_edit,
     }))
 }
 
@@ -184,6 +193,7 @@ struct SharedEntry {
     #[sqlx(flatten)]
     entry: Entry,
     owner: String,
+    can_edit: bool,
 }
 
 async fn shared_with_me(
@@ -193,7 +203,7 @@ async fn shared_with_me(
     Ok(Json(
         sqlx::query_as(
             "SELECT f.id, f.owner_id, f.parent_id, f.name, f.is_dir, f.size, f.mime, f.created_at,
-                    f.modified_at, u.username AS owner
+                    f.modified_at, u.username AS owner, s.can_edit
              FROM user_shares s JOIN files f ON f.id = s.file_id JOIN users u ON u.id = f.owner_id
              WHERE s.user_id = ? AND f.trashed_at IS NULL ORDER BY s.created_at DESC",
         )
@@ -205,7 +215,7 @@ async fn shared_with_me(
 
 // ---- Public access via link token -------------------------------------------------------
 
-struct ValidLink {
+pub struct ValidLink {
     token: String,
     password_hash: Option<String>,
     root: Entry,
@@ -250,7 +260,7 @@ async fn find_link(state: &AppState, token: &str) -> Result<ValidLink> {
 }
 
 /// The link, if it has no password or the unlock cookie is valid; else 401.
-async fn open_link(state: &AppState, jar: &CookieJar, token: &str) -> Result<ValidLink> {
+pub async fn open_link(state: &AppState, jar: &CookieJar, token: &str) -> Result<ValidLink> {
     let link = find_link(state, token).await?;
     if link.password_hash.is_some() {
         let ok = jar.get(&unlock_cookie_name(token)).is_some_and(|c| {
@@ -264,7 +274,7 @@ async fn open_link(state: &AppState, jar: &CookieJar, token: &str) -> Result<Val
 }
 
 /// An item inside the shared tree (or the shared item itself).
-async fn link_item(state: &AppState, link: &ValidLink, id: i64) -> Result<Entry> {
+pub async fn link_item(state: &AppState, link: &ValidLink, id: i64) -> Result<Entry> {
     if !files::is_within(&state.db, id, link.root.id).await? {
         return Err(AppError::NotFound);
     }
@@ -586,13 +596,13 @@ mod tests {
             )
             .await
             .status,
-            StatusCode::NOT_FOUND
+            StatusCode::FORBIDDEN
         );
         assert_eq!(
             app.req("DELETE", &format!("/api/files/{f}"), Some(&bob), None)
                 .await
                 .status,
-            StatusCode::NOT_FOUND
+            StatusCode::FORBIDDEN
         );
 
         let bob_id = res.json()["user_id"].as_i64().unwrap();
@@ -609,5 +619,104 @@ mod tests {
                 .status,
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn editors_can_change_contents_but_not_the_share_itself() {
+        let app = TestApp::new().await;
+        let admin = app.admin().await;
+        let bob = app.user(&admin, "bob").await;
+        let docs = folder(&app, &admin, None, "Docs").await;
+        let url = format!("/api/files/{docs}/shares");
+        let share = |can_edit: bool| {
+            app.req(
+                "POST",
+                &url,
+                Some(&admin),
+                Some(json!({"username": "bob", "can_edit": can_edit})),
+            )
+        };
+        assert_eq!(share(true).await.status, StatusCode::OK);
+        let listed = app
+            .req(
+                "GET",
+                &format!("/api/files/{docs}/shares"),
+                Some(&admin),
+                None,
+            )
+            .await
+            .json();
+        assert_eq!(listed[0]["can_edit"], true);
+        assert_eq!(
+            app.req("GET", &format!("/api/files/{docs}"), Some(&bob), None)
+                .await
+                .json()["access"],
+            "edit"
+        );
+
+        // Bob uploads and creates a folder: both belong to the folder owner.
+        let f = upload(&app, &bob, Some(docs), "b.txt", b"from bob").await;
+        assert_eq!(f["owner_id"], admin_id(&app, &admin).await);
+        let f = f["id"].as_i64().unwrap();
+        let sub = folder(&app, &bob, Some(docs), "Sub").await;
+        let ok = |r: crate::testing::Res| assert_eq!(r.status, StatusCode::OK);
+        ok(app
+            .req(
+                "PATCH",
+                &format!("/api/files/{f}"),
+                Some(&bob),
+                Some(json!({"name": "c.txt", "parent_id": sub})),
+            )
+            .await);
+        // Moving out of the shared folder into his own drive is refused.
+        assert_eq!(
+            app.req(
+                "PATCH",
+                &format!("/api/files/{f}"),
+                Some(&bob),
+                Some(json!({"parent_id": null}))
+            )
+            .await
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+        // The shared folder itself can't be renamed or trashed by Bob.
+        assert_eq!(
+            app.req("DELETE", &format!("/api/files/{docs}"), Some(&bob), None)
+                .await
+                .status,
+            StatusCode::FORBIDDEN
+        );
+        ok(app
+            .req("DELETE", &format!("/api/files/{f}"), Some(&bob), None)
+            .await);
+        // Trashed items land in the owner's trash.
+        let trash = app
+            .req("GET", "/api/trash", Some(&admin), None)
+            .await
+            .json();
+        assert_eq!(trash[0]["name"], "c.txt");
+
+        // Downgrading to viewer takes write access away.
+        ok(share(false).await);
+        assert_eq!(
+            app.req(
+                "POST",
+                "/api/folders",
+                Some(&bob),
+                Some(json!({"name": "X", "parent_id": docs}))
+            )
+            .await
+            .status,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    async fn admin_id(app: &TestApp, admin: &str) -> i64 {
+        app.req("GET", "/api/auth/me", Some(admin), None)
+            .await
+            .json()["id"]
+            .as_i64()
+            .unwrap()
     }
 }

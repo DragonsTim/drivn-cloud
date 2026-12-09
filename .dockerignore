@@ -5,3 +5,4 @@ web/.svelte-kit
 .git
 data
 .env
+e2e

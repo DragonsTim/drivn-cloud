@@ -32,8 +32,9 @@
 {#key id}
 	<DriveView
 		load={() => api(`/api/files?parent=${id}`)}
-		folderId={info?.owned ? id : undefined}
-		empty={info?.owned ? 'Drop files here or use the New button' : 'This folder is empty'}
+		folderId={info && info.access !== 'view' ? id : undefined}
+		editable={info?.access === 'edit'}
+		empty={info && info.access !== 'view' ? 'Drop files here or use the New button' : 'This folder is empty'}
 	/>
 {/key}
 
