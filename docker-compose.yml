@@ -27,6 +27,7 @@ services:
         --o:ssl.enable=false
         --o:ssl.termination=false
         --o:net.frame_ancestors=${DRIVN_PUBLIC_HOST:-localhost:8080}
+        --o:welcome.enable=false
     # The image ships without a WOPI proof key and Drivn refuses unsigned requests.
     # Create one once before the first start (see README):
     #   mkdir -p data/collabora && openssl genrsa -traditional -out data/collabora/proof_key 2048

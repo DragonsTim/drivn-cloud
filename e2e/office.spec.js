@@ -6,7 +6,7 @@ import JSZip from 'jszip';
 
 const USER = process.env.DRIVN_ADMIN_USER ?? 'admin';
 const PASSWORD = process.env.DRIVN_ADMIN_PASSWORD ?? 'change-me-please';
-const MARKER = `Saved by Drivn E2E ${Date.now()}`;
+const MARKER = `DrivnE2E${Date.now()}`;
 
 async function upload(request, name, data) {
 	const up = await (await request.post('/api/uploads', { data: { parent_id: null, name, size: data.length } })).json();
@@ -18,7 +18,8 @@ async function upload(request, name, data) {
 async function documentText(request, id) {
 	const res = await request.get(`/api/files/${id}/content`);
 	const zip = await JSZip.loadAsync(await res.body());
-	return zip.file('word/document.xml').async('string');
+	// Text only: Word splits runs freely (spell-check marks, revision ids).
+	return (await zip.file('word/document.xml').async('string')).replace(/<[^>]+>/g, '');
 }
 
 test('edit and save a document in the office editor', async ({ page }) => {
@@ -45,6 +46,10 @@ test('edit and save a document in the office editor', async ({ page }) => {
 	let typed = false;
 	for (let attempt = 0; attempt < 24 && !typed; attempt++) {
 		await page.waitForTimeout(5000);
+		// Close welcome/what's-new dialogs that would swallow the typing.
+		await page.keyboard.press('Escape');
+		await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+		await page.keyboard.press('Escape');
 		await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 		await page.keyboard.press('Control+End');
 		await page.keyboard.type(` ${MARKER}`, { delay: 20 });
