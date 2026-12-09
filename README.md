@@ -21,6 +21,19 @@ Desktop and mobile sync clients come later, once the web app is solid.
 - **Frontend:** SvelteKit, built as a static SPA and embedded in the binary
 - **Delivery:** a single binary in a single Docker image (amd64 and arm64)
 
+## Development
+
+Requires Rust (stable) and Node.js.
+
+```bash
+cd web && npm install && npm run build && cd ..   # build the SPA (embedded at compile time)
+cargo run                                         # http://localhost:8080
+```
+
+For frontend work, run `npm run dev` in `web/` alongside `cargo run`; Vite proxies `/api` to the Rust server.
+
+With Docker: `docker compose up --build`.
+
 ## Roadmap
 
 1. **Core MVP:** login, users, upload/download, folders, rename/move/delete, trash, search, Docker image
