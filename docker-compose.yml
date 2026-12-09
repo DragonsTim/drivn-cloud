@@ -1,8 +1,43 @@
 services:
   drivn:
     build: .
+    image: ghcr.io/dragonstim/drivn:latest
     ports:
       - "8080:8080"
     volumes:
       - ./data:/data
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # How the office server reaches Drivn inside this compose network.
+      DRIVN_WOPI_BASE_URL: http://drivn:8080
+    restart: unless-stopped
+
+  # Optional office editing. Start with: docker compose --profile collabora up -d
+  # and set DRIVN_OFFICE_URL / DRIVN_OFFICE_PUBLIC_URL in .env (see .env.example).
+  collabora:
+    profiles: [collabora]
+    image: collabora/code:latest
+    ports:
+      - "9980:9980"
+    environment:
+      aliasgroup1: http://drivn:8080
+      extra_params: >-
+        --o:ssl.enable=false
+        --o:ssl.termination=false
+        --o:net.frame_ancestors=${DRIVN_PUBLIC_HOST:-localhost:8080}
+    cap_add:
+      - MKNOD
+    restart: unless-stopped
+
+  # Alternative: best DOCX fidelity, but needs ~4 GB RAM.
+  # Start with: docker compose --profile onlyoffice up -d
+  onlyoffice:
+    profiles: [onlyoffice]
+    image: onlyoffice/documentserver:latest
+    ports:
+      - "9980:80"
+    environment:
+      WOPI_ENABLED: "true"
     restart: unless-stopped

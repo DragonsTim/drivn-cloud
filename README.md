@@ -2,24 +2,65 @@
 
 A lightweight, self-hosted cloud drive. One Docker container, Google Drive-like web app, built-in document viewers.
 
-> **Status:** early planning. Nothing to install yet.
+> **Status:** early development. Usable for testing; expect breaking changes before 1.0.
 
-## Goals
+## Features
 
-- **Lightweight:** the core should run in under ~100 MB of RAM, even on a Raspberry Pi or a small VPS.
-- **Simple setup:** one container, one `docker-compose.yml`, ready in minutes.
-- **Great web app:** fast and modern, with drag & drop, keyboard shortcuts, dark mode and previews.
-- **Built-in viewers:** PDF, DOCX, XLSX, PPTX, images, video, audio, Markdown and code, right in the browser.
-- **Optional office editing:** Collabora or OnlyOffice via WOPI as a separate module, so the core stays small.
+- **Drive-style web app:** list and grid view, sorting, breadcrumbs, multi-select, context menu, drag & drop, keyboard shortcuts, dark mode
+- **Files:** folders, rename, move (also by dragging onto a folder), trash with restore, search by name
+- **Uploads:** drag & drop files and whole folders; large files upload in chunks and resume after a dropped connection
+- **Built-in viewers:** PDF, DOCX, XLSX/CSV, PPTX (basic), images, video, audio, Markdown and code, all rendered in the browser
+- **Sharing:** links with optional password and expiry, read-only sharing with other users
+- **Users:** first-run admin setup, admin user management, change password
+- **Optional office editing:** Collabora Online or ONLYOFFICE via WOPI, as a separate container
+- **Light:** a single 8.5 MB binary; about 25 MB RAM idle, about 35 MB while streaming a 200 MB upload and download
 
-Desktop and mobile sync clients come later, once the web app is solid.
+## Quick start
+
+```bash
+git clone https://github.com/DragonsTim/drivn-cloud.git
+cd drivn-cloud
+docker compose up -d --build
+```
+
+Open http://localhost:8080 and create the admin account. Your data lives in `./data`; back up that directory.
+
+## Office editing (optional)
+
+Drivn stays small without it. To edit DOCX/XLSX/PPTX in the browser, start an office server next to it:
+
+```bash
+cp .env.example .env   # then uncomment the office settings
+docker compose --profile collabora up -d    # ~1 GB RAM
+# or
+docker compose --profile onlyoffice up -d   # best DOCX fidelity, ~4 GB RAM
+```
+
+With the office module enabled, documents get an **Open in editor** button and presentations get a full-fidelity preview.
+
+## Configuration
+
+All settings are environment variables (see [.env.example](.env.example)).
+
+| Variable | Default | Description |
+|---|---|---|
+| `DRIVN_ADDR` | `0.0.0.0:8080` | Address the server listens on |
+| `DRIVN_DATA_DIR` | `./data` (`/data` in Docker) | Database and files; back up this directory |
+| `DRIVN_PUBLIC_URL` | – | Public URL; `https://` enables secure cookies |
+| `DRIVN_ADMIN_USER`, `DRIVN_ADMIN_PASSWORD` | – | Create the first admin on startup instead of in the browser |
+| `DRIVN_MAX_UPLOAD_MB` | unlimited | Maximum upload size |
+| `DRIVN_OFFICE_URL` | – | Office server as reachable from Drivn; enables office editing |
+| `DRIVN_OFFICE_PUBLIC_URL` | `DRIVN_OFFICE_URL` | Office server as reachable from browsers |
+| `DRIVN_WOPI_BASE_URL` | `DRIVN_PUBLIC_URL` | Drivn as reachable from the office server |
+
+Behind a reverse proxy, set `DRIVN_PUBLIC_URL` and allow large request bodies (uploads are sent in 8 MB chunks).
 
 ## Tech stack
 
-- **Backend:** Rust ([axum](https://github.com/tokio-rs/axum) on tokio)
-- **Database:** SQLite by default
-- **Frontend:** SvelteKit, built as a static SPA and embedded in the binary
-- **Delivery:** a single binary in a single Docker image (amd64 and arm64)
+- **Backend:** Rust ([axum](https://github.com/tokio-rs/axum) on tokio), SQLite via sqlx
+- **Frontend:** SvelteKit (Svelte 5), built as a static SPA and embedded in the binary
+- **Storage:** file contents on the local filesystem, metadata in SQLite
+- **Delivery:** a single static binary in a `scratch` Docker image (amd64 and arm64)
 
 ## Development
 
@@ -28,24 +69,16 @@ Requires Rust (stable) and Node.js.
 ```bash
 cd web && npm install && npm run build && cd ..   # build the SPA (embedded at compile time)
 cargo run                                         # http://localhost:8080
+cargo test
 ```
 
 For frontend work, run `npm run dev` in `web/` alongside `cargo run`; Vite proxies `/api` to the Rust server.
 
-With Docker: `docker compose up --build`.
-
-### Configuration
-
-| Variable | Default | Description |
-|---|---|---|
-| `DRIVN_ADDR` | `0.0.0.0:8080` | Address the server listens on |
-| `DRIVN_DATA_DIR` | `./data` (`/data` in Docker) | Database and files; back up this directory |
-
 ## Roadmap
 
-1. **Core MVP:** login, users, upload/download, folders, rename/move/delete, trash, search, Docker image
-2. **Preview & sharing:** in-browser viewers, share links (password, expiry), thumbnails
-3. **Office module:** WOPI integration with Collabora or OnlyOffice
+1. ~~**Core MVP:** login, users, upload/download, folders, rename/move/delete, trash, search, Docker image~~
+2. ~~**Preview & sharing:** in-browser viewers, share links (password, expiry), thumbnails~~
+3. ~~**Office module:** WOPI integration with Collabora or ONLYOFFICE, better PPTX preview~~
 4. **Later:** WebDAV, sync clients, S3 storage, versioning
 
 ## License

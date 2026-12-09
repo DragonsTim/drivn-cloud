@@ -102,6 +102,15 @@ pub fn editor_url(urlsrc: &str, wopi_src: &str) -> String {
     format!("{out}WOPISrc={encoded}")
 }
 
+/// Replaces scheme and host of `url` with `public_base`, e.g. http://collabora:9980/x -> https://office.example/x.
+pub fn with_origin(url: &str, public_base: &str) -> String {
+    let path_start = url
+        .find("://")
+        .and_then(|i| url[i + 3..].find('/').map(|j| i + 3 + j))
+        .unwrap_or(url.len());
+    format!("{public_base}{}", &url[path_start..])
+}
+
 async fn discovery(state: &AppState) -> Result<Actions> {
     let Some(base) = &state.cfg.office_url else {
         return Err(AppError::NotFound);
@@ -232,8 +241,12 @@ async fn open(
         .ok_or_else(|| bad("the office server can't open this file type"))?;
     let (token, exp) = make_token(&state, user.id, id, action == "edit");
     let wopi_src = format!("{}/wopi/files/{id}", state.cfg.wopi_base_url);
+    let mut url = editor_url(urlsrc, &wopi_src);
+    if let Some(public) = &state.cfg.office_public_url {
+        url = with_origin(&url, public);
+    }
     Ok(Json(OpenResponse {
-        url: editor_url(urlsrc, &wopi_src),
+        url,
         access_token: token,
         access_token_ttl: exp * 1000,
         action: action.into(),

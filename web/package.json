@@ -1,16 +1,29 @@
 {
-  "name": "drivn-web",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "dev": "vite dev",
-    "build": "vite build"
-  },
-  "devDependencies": {
-    "@sveltejs/adapter-static": "^4.0.1",
-    "@sveltejs/kit": "^3.5.2",
-    "@sveltejs/vite-plugin-svelte": "^7.3.3",
-    "svelte": "^5.60.2",
-    "vite": "^8.4.2"
-  }
+	"name": "drivn-web",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "vite dev",
+		"build": "vite build"
+	},
+	"devDependencies": {
+		"@sveltejs/adapter-static": "^4.0.1",
+		"@sveltejs/kit": "^3.5.2",
+		"@sveltejs/vite-plugin-svelte": "^7.3.3",
+		"svelte": "^5.60.2",
+		"vite": "^8.4.2"
+	},
+	"dependencies": {
+		"@lucide/svelte": "^1.89.0",
+		"docx-preview": "^0.4.1",
+		"dompurify": "^3.5.1",
+		"highlight.js": "^11.12.0",
+		"jszip": "^3.10.2",
+		"marked": "^18.4.1",
+		"pdfjs-dist": "^6.5.438",
+		"xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+	},
+	"imports": {
+		"#lib/*": "./src/lib/*"
+	}
 }

@@ -63,6 +63,8 @@ pub struct Config {
     pub secret: Vec<u8>,
     /// Base URL of Collabora/OnlyOffice as reachable from Drivn, None = office disabled.
     pub office_url: Option<String>,
+    /// Base URL of the office server as reachable from browsers, if different from `office_url`.
+    pub office_public_url: Option<String>,
     /// Base URL of Drivn as reachable from the office server.
     pub wopi_base_url: String,
 }
@@ -219,6 +221,7 @@ pub async fn build_state(data_dir: PathBuf, office_url: Option<String>) -> AppSt
             .trim_end_matches('/')
             .into(),
         office_url: office_url.map(|u| u.trim_end_matches('/').into()),
+        office_public_url: env("DRIVN_OFFICE_PUBLIC_URL").map(|u| u.trim_end_matches('/').into()),
         data_dir,
         secret,
     };
