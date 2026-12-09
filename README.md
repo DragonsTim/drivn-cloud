@@ -7,10 +7,10 @@ A lightweight, self-hosted cloud drive. One Docker container, Google Drive-like 
 ## Features
 
 - **Drive-style web app:** list and grid view, sorting, breadcrumbs, multi-select, context menu, drag & drop, keyboard shortcuts, dark mode
-- **Files:** folders, rename, move (also by dragging onto a folder), trash with restore, search by name
+- **Files:** folders, rename, move (also by dragging onto a folder), trash with restore, search by name, download folders and selections as ZIP
 - **Uploads:** drag & drop files and whole folders; large files upload in chunks and resume after a dropped connection
-- **Built-in viewers:** PDF, DOCX, XLSX/CSV, PPTX (basic), images, video, audio, Markdown and code, all rendered in the browser
-- **Sharing:** links with optional password and expiry, read-only sharing with other users
+- **Built-in viewers:** PDF, DOCX, XLSX/CSV, PPTX (basic), images, video, audio, Markdown and code, all rendered in the browser; thumbnails for images and PDFs
+- **Sharing:** links with optional password and expiry; share with other users as viewer or editor
 - **Users:** first-run admin setup, admin user management, change password
 - **Optional office editing:** Collabora Online or ONLYOFFICE via WOPI, as a separate container
 - **Light:** a single 8.5 MB binary; about 25 MB RAM idle, about 35 MB while streaming a 200 MB upload and download
@@ -37,6 +37,8 @@ docker compose --profile onlyoffice up -d   # best DOCX fidelity, ~4 GB RAM
 ```
 
 With the office module enabled, documents get an **Open in editor** button and presentations get a full-fidelity preview.
+
+Security: every request from the office server must carry a valid WOPI proof signature (RSA keys from the office server's discovery) in addition to a per-user, per-file access token, so a leaked token alone can't read or overwrite files. Office servers that publish no proof keys are refused. For an office server on another host, use `https://` in `DRIVN_OFFICE_URL`; certificates are verified against the system CA bundle shipped in the image. Both setups are tested end to end in CI against real Collabora and ONLYOFFICE.
 
 ## Configuration
 
