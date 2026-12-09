@@ -5,7 +5,7 @@
 
 use axum::{
     Json, Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::{Path, Query, Request, State},
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
@@ -30,7 +30,10 @@ pub fn routes() -> Router<AppState> {
         .route("/api/files", get(list))
         .route("/api/files/{id}", get(info).patch(update).delete(trash))
         .route("/api/files/{id}/content", get(content))
-        .route("/api/files/{id}/thumbnail", get(thumbnail))
+        .route(
+            "/api/files/{id}/thumbnail",
+            get(thumbnail).put(put_thumbnail),
+        )
         .route("/api/folders", post(create_folder))
         .route("/api/trash", get(list_trash).delete(empty_trash))
         .route("/api/trash/{id}", delete(purge))
@@ -85,22 +88,77 @@ pub async fn get_owned(db: &SqlitePool, user: &User, id: i64) -> Result<Entry> {
     .ok_or(AppError::NotFound)
 }
 
-/// A non-trashed item `user` owns, or that is (inside) something shared with them.
-pub async fn get_readable(db: &SqlitePool, user: &User, id: i64) -> Result<Entry> {
-    sqlx::query_as(concat!(
-        "WITH RECURSIVE anc(id, parent_id) AS (
-            SELECT id, parent_id FROM files WHERE id = ?1
-            UNION ALL SELECT f.id, f.parent_id FROM files f JOIN anc ON f.id = anc.parent_id)
-         SELECT ",
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    View,
+    Edit,
+    Owner,
+}
+
+pub struct Item {
+    pub entry: Entry,
+    pub access: Access,
+    /// The item itself was shared with the user (as opposed to a folder above it).
+    pub share_root: bool,
+}
+
+/// A non-trashed item and what `user` may do with it: own it, or have it (or a folder above it)
+/// shared with them. NotFound if they have no access at all.
+pub async fn get_access(db: &SqlitePool, user: &User, id: i64) -> Result<Item> {
+    let entry: Entry = sqlx::query_as(concat!(
+        "SELECT ",
         cols!(),
-        " FROM files WHERE id = ?1 AND trashed_at IS NULL AND (owner_id = ?2 OR EXISTS (
-            SELECT 1 FROM user_shares us JOIN anc ON us.file_id = anc.id WHERE us.user_id = ?2))"
+        " FROM files WHERE id = ? AND trashed_at IS NULL"
     ))
     .bind(id)
-    .bind(user.id)
     .fetch_optional(db)
     .await?
-    .ok_or(AppError::NotFound)
+    .ok_or(AppError::NotFound)?;
+    if entry.owner_id == user.id {
+        return Ok(Item {
+            entry,
+            access: Access::Owner,
+            share_root: false,
+        });
+    }
+    let (can_edit, share_root): (Option<i64>, Option<i64>) = sqlx::query_as(
+        "WITH RECURSIVE anc(id, parent_id, depth) AS (
+            SELECT id, parent_id, 0 FROM files WHERE id = ?1
+            UNION ALL SELECT f.id, f.parent_id, anc.depth + 1 FROM files f JOIN anc ON f.id = anc.parent_id)
+         SELECT MAX(us.can_edit), MAX(anc.depth = 0)
+         FROM user_shares us JOIN anc ON us.file_id = anc.id WHERE us.user_id = ?2",
+    )
+    .bind(id)
+    .bind(user.id)
+    .fetch_one(db)
+    .await?;
+    let access = match can_edit {
+        None => return Err(AppError::NotFound),
+        Some(1) => Access::Edit,
+        Some(_) => Access::View,
+    };
+    Ok(Item {
+        entry,
+        access,
+        share_root: share_root == Some(1),
+    })
+}
+
+/// A non-trashed item `user` owns, or that is (inside) something shared with them.
+pub async fn get_readable(db: &SqlitePool, user: &User, id: i64) -> Result<Entry> {
+    Ok(get_access(db, user, id).await?.entry)
+}
+
+/// An item `user` may rename, move or trash: their own, or inside a folder shared with them
+/// for editing (but not the shared item itself).
+pub async fn get_modifiable(db: &SqlitePool, user: &User, id: i64) -> Result<Entry> {
+    let item = get_access(db, user, id).await?;
+    match item.access {
+        Access::Owner => Ok(item.entry),
+        Access::Edit if !item.share_root => Ok(item.entry),
+        _ => Err(AppError::Forbidden),
+    }
 }
 
 /// True if `id` is `ancestor` or lies somewhere below it.
@@ -118,32 +176,46 @@ pub async fn is_within(db: &SqlitePool, id: i64, ancestor: i64) -> Result<bool> 
     Ok(found)
 }
 
-/// Owned folder to put things into; None = drive root.
-async fn target_folder(db: &SqlitePool, user: &User, parent: Option<i64>) -> Result<Option<i64>> {
-    if let Some(pid) = parent
-        && !get_owned(db, user, pid).await?.is_dir
-    {
+/// Folder `user` may add items to; None = their drive root. Returns (owner of new items, folder).
+pub async fn writable_folder(
+    db: &SqlitePool,
+    user: &User,
+    parent: Option<i64>,
+) -> Result<(i64, Option<i64>)> {
+    let Some(pid) = parent else {
+        return Ok((user.id, None));
+    };
+    let item = get_access(db, user, pid).await?;
+    if !item.entry.is_dir {
         return Err(bad("target is not a folder"));
     }
-    Ok(parent)
+    if item.access < Access::Edit {
+        return Err(AppError::Forbidden);
+    }
+    Ok((item.entry.owner_id, Some(pid)))
 }
 
 /// `name`, or `name (1).ext`, `name (2).ext`, ... — the first one not taken in the folder.
+/// "report.pdf", 2 -> "report (2).pdf"
+pub fn numbered(name: &str, n: u32) -> String {
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    format!("{stem} ({n}){ext}")
+}
+
 async fn unique_name(
     tx: &mut Transaction<'_, Sqlite>,
     owner: i64,
     parent: Option<i64>,
     name: &str,
 ) -> Result<String> {
-    let (stem, ext) = match name.rfind('.') {
-        Some(i) if i > 0 => (&name[..i], &name[i..]),
-        _ => (name, ""),
-    };
     for n in 0..1000 {
         let candidate = if n == 0 {
             name.to_string()
         } else {
-            format!("{stem} ({n}){ext}")
+            numbered(name, n)
         };
         let (taken,): (bool,) = sqlx::query_as(
             "SELECT EXISTS (SELECT 1 FROM files WHERE owner_id = ? AND ifnull(parent_id, 0) = ifnull(?, 0)
@@ -219,6 +291,7 @@ struct Info {
     /// Ancestors from the top down, excluding the item itself.
     path: Vec<Crumb>,
     owned: bool,
+    access: Access,
 }
 
 async fn info(
@@ -226,7 +299,7 @@ async fn info(
     user: User,
     Path(id): Path<i64>,
 ) -> Result<Json<Info>> {
-    let entry = get_readable(&state.db, &user, id).await?;
+    let Item { entry, access, .. } = get_access(&state.db, &user, id).await?;
     let mut path: Vec<Crumb> = sqlx::query_as(
         "WITH RECURSIVE anc(id, parent_id, depth) AS (
             SELECT id, parent_id, 0 FROM files WHERE id = ?1
@@ -249,7 +322,12 @@ async fn info(
             None => path.clear(),
         }
     }
-    Ok(Json(Info { entry, path, owned }))
+    Ok(Json(Info {
+        entry,
+        path,
+        owned,
+        access,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -264,12 +342,12 @@ async fn create_folder(
     Json(body): Json<NewFolder>,
 ) -> Result<Json<Entry>> {
     let name = validate_name(&body.name)?;
-    let parent = target_folder(&state.db, &user, body.parent_id).await?;
+    let (owner, parent) = writable_folder(&state.db, &user, body.parent_id).await?;
     let entry = sqlx::query_as(concat!(
         "INSERT INTO files (owner_id, parent_id, name, is_dir) VALUES (?, ?, ?, 1) RETURNING ",
         cols!()
     ))
-    .bind(user.id)
+    .bind(owner)
     .bind(parent)
     .bind(name)
     .fetch_one(&state.db)
@@ -298,12 +376,15 @@ async fn update(
     Path(id): Path<i64>,
     Json(body): Json<Update>,
 ) -> Result<Json<Entry>> {
-    let mut entry = get_owned(&state.db, &user, id).await?;
+    let mut entry = get_modifiable(&state.db, &user, id).await?;
     if let Some(name) = &body.name {
         entry.name = validate_name(name)?.to_string();
     }
     if let Some(parent) = body.parent_id {
-        let parent = target_folder(&state.db, &user, parent).await?;
+        let (owner, parent) = writable_folder(&state.db, &user, parent).await?;
+        if owner != entry.owner_id {
+            return Err(bad("items can't be moved into another person's drive"));
+        }
         if let Some(pid) = parent
             && is_within(&state.db, pid, id).await?
         {
@@ -324,7 +405,7 @@ async fn update(
 }
 
 async fn trash(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Result<()> {
-    get_owned(&state.db, &user, id).await?;
+    get_modifiable(&state.db, &user, id).await?;
     sqlx::query(concat!(
         subtree!(),
         " UPDATE files SET trashed_at = ?2 WHERE id IN (SELECT id FROM sub) AND trashed_at IS NULL"
@@ -498,7 +579,7 @@ async fn search(
 }
 
 /// RFC 5987 encoding for Content-Disposition filenames.
-fn encode_filename(name: &str) -> String {
+pub fn encode_filename(name: &str) -> String {
     name.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
@@ -592,12 +673,28 @@ pub fn can_thumbnail(entry: &Entry) -> bool {
         )
 }
 
+/// PDFs have no renderer on the server; browsers render page 1 and upload it (`put_thumbnail`).
+fn client_thumbnail(entry: &Entry) -> bool {
+    !entry.is_dir && entry.mime == "application/pdf"
+}
+
+/// Decode any supported image and re-encode it as a bounded JPEG.
+fn make_thumbnail(img: image::DynamicImage) -> std::result::Result<Vec<u8>, String> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.thumbnail(THUMB_SIZE, THUMB_SIZE)
+        .to_rgb8()
+        .write_to(&mut out, image::ImageFormat::Jpeg)
+        .map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
+}
+
 pub async fn serve_thumbnail(cfg: &Config, entry: &Entry) -> Result<Response> {
-    if !can_thumbnail(entry) {
+    let thumb = cfg.thumb_path(entry.id);
+    let cached = tokio::fs::read(&thumb).await;
+    if !can_thumbnail(entry) && !(client_thumbnail(entry) && cached.is_ok()) {
         return Err(AppError::NotFound);
     }
-    let thumb = cfg.thumb_path(entry.id);
-    let data = match tokio::fs::read(&thumb).await {
+    let data = match cached {
         Ok(d) => d,
         Err(_) => {
             let src = cfg.blob_path(entry.id);
@@ -609,12 +706,7 @@ pub async fn serve_thumbnail(cfg: &Config, entry: &Entry) -> Result<Response> {
                         .map_err(|e| e.to_string())?
                         .decode()
                         .map_err(|e| e.to_string())?;
-                    let mut out = std::io::Cursor::new(Vec::new());
-                    img.thumbnail(THUMB_SIZE, THUMB_SIZE)
-                        .to_rgb8()
-                        .write_to(&mut out, image::ImageFormat::Jpeg)
-                        .map_err(|e| e.to_string())?;
-                    Ok(out.into_inner())
+                    make_thumbnail(img)
                 })
                 .await
                 .map_err(|e| AppError::Internal(e.to_string()))?
@@ -640,6 +732,38 @@ async fn thumbnail(
 ) -> Result<Response> {
     let entry = get_readable(&state.db, &user, id).await?;
     serve_thumbnail(&state.cfg, &entry).await
+}
+
+/// Store a browser-rendered preview for a PDF. Anyone who can read the file may set it once;
+/// owners and editors may replace it. The upload is decoded and re-encoded, never stored as is.
+async fn put_thumbnail(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Result<()> {
+    let item = get_access(&state.db, &user, id).await?;
+    if !client_thumbnail(&item.entry) {
+        return Err(bad(
+            "thumbnails are generated automatically for this file type",
+        ));
+    }
+    let thumb = state.cfg.thumb_path(id);
+    if item.access < Access::Edit && tokio::fs::try_exists(&thumb).await? {
+        return Ok(());
+    }
+    if body.len() > 2 * 1024 * 1024 {
+        return Err(AppError::PayloadTooLarge);
+    }
+    let data = tokio::task::spawn_blocking(move || {
+        let img = image::load_from_memory(&body).map_err(|e| e.to_string())?;
+        make_thumbnail(img)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+    .map_err(|_| bad("not an image"))?;
+    tokio::fs::write(&thumb, data).await?;
+    Ok(())
 }
 
 // ---- Resumable uploads -------------------------------------------------------------------
@@ -690,7 +814,7 @@ async fn start_upload(
     {
         return Err(AppError::PayloadTooLarge);
     }
-    let parent = target_folder(&state.db, &user, body.parent_id).await?;
+    let (_, parent) = writable_folder(&state.db, &user, body.parent_id).await?;
     let id = random_token();
     tokio::fs::File::create(state.cfg.upload_path(&id)).await?;
     sqlx::query("INSERT INTO uploads (id, owner_id, parent_id, name, size) VALUES (?, ?, ?, ?, ?)")
@@ -818,23 +942,15 @@ async fn finish_upload(state: &AppState, user: &User, up: Upload) -> Result<Entr
     let mime = mime_guess::from_path(&up.name)
         .first_or_octet_stream()
         .to_string();
+    // The target folder may have been trashed or unshared meanwhile: fall back to the uploader's root.
+    let (owner, parent) = writable_folder(&state.db, user, up.parent_id)
+        .await
+        .unwrap_or((user.id, None));
     let mut tx = state.db.begin().await?;
-    // The target folder may have been trashed meanwhile: fall back to the root.
-    let parent = match up.parent_id {
-        Some(pid) => sqlx::query_as::<_, (i64,)>(
-            "SELECT id FROM files WHERE id = ? AND owner_id = ? AND trashed_at IS NULL",
-        )
-        .bind(pid)
-        .bind(user.id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .map(|r| r.0),
-        None => None,
-    };
-    let name = unique_name(&mut tx, user.id, parent, &up.name).await?;
+    let name = unique_name(&mut tx, owner, parent, &up.name).await?;
     let entry: Entry = sqlx::query_as(concat!("INSERT INTO files (owner_id, parent_id, name, is_dir, size, mime) VALUES (?, ?, ?, 0, ?, ?)
          RETURNING ", cols!()))
-    .bind(user.id)
+        .bind(owner)
     .bind(parent)
     .bind(name)
     .bind(up.size)
@@ -1255,5 +1371,51 @@ pub mod tests {
             )
             .await;
         assert_eq!(res.status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn pdf_thumbnails_come_from_the_browser() {
+        let app = TestApp::new().await;
+        let admin = app.admin().await;
+        let bob = app.user(&admin, "bob").await;
+        let pdf = upload(&app, &admin, None, "doc.pdf", b"%PDF-1.4").await["id"]
+            .as_i64()
+            .unwrap();
+        let url = format!("/api/files/{pdf}/thumbnail");
+        let get = || app.req("GET", &url, Some(&admin), None);
+        let put = |cookie: &str, body: Vec<u8>| {
+            app.send(
+                Request::builder()
+                    .method("PUT")
+                    .uri(&url)
+                    .header("cookie", cookie)
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+        };
+        assert_eq!(get().await.status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            put(&admin, b"not an image".to_vec()).await.status,
+            StatusCode::BAD_REQUEST
+        );
+        // Others can't set one for files they can't read.
+        assert_eq!(
+            put(&bob, png(800, 1000)).await.status,
+            StatusCode::NOT_FOUND
+        );
+
+        assert_eq!(put(&admin, png(800, 1000)).await.status, StatusCode::OK);
+        let res = get().await;
+        assert_eq!(res.status, StatusCode::OK);
+        let thumb = image::load_from_memory(&res.body).unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (256, 320));
+    }
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(w, h, image::Rgb([255, 255, 255]))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
     }
 }

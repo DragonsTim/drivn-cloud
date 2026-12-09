@@ -23,6 +23,7 @@ macro_rules! trash_roots {
     };
 }
 
+mod archive;
 mod auth;
 mod db;
 mod error;
@@ -127,6 +128,7 @@ pub fn now() -> i64 {
 fn app(state: AppState) -> Router {
     Router::new()
         .route("/api/health", get(health))
+        .merge(archive::routes())
         .merge(auth::routes())
         .merge(files::routes())
         .merge(shares::routes())
@@ -194,7 +196,15 @@ fn load_secret(data_dir: &std::path::Path) -> std::io::Result<Vec<u8>> {
     }
 }
 
-pub async fn build_state(data_dir: PathBuf, office_url: Option<String>) -> AppState {
+/// HTTPS for the office discovery request uses rustls with the small `ring` backend.
+// shortcut: ring has no post-quantum key exchange; switch to aws-lc-rs once it builds easily on musl.
+#[allow(deprecated)]
+fn install_tls() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+async fn build_state(data_dir: PathBuf, office_url: Option<String>) -> AppState {
+    install_tls();
     for sub in ["", "files", "thumbs", "uploads"] {
         let dir = data_dir.join(sub);
         std::fs::create_dir_all(&dir)

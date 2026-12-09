@@ -8,14 +8,17 @@ license = "AGPL-3.0-only"
 argon2 = "0.6.0"
 axum = "0.8"
 axum-extra = { version = "0.12.6", features = ["cookie"] }
+base64 = "0.23.1"
 futures-util = { version = "0.3.34", default-features = false }
 getrandom = "0.4.4"
 hex = "0.4.3"
 hmac = "0.13.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 mime_guess = "2"
-reqwest = { version = "0.13.5", default-features = false }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+rsa = { version = "0.10.0", default-features = false, features = ["std", "pkcs1v15"] }
 rust-embed = "8"
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
@@ -24,6 +27,7 @@ time = { version = "0.3.55", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "fs", "io-util", "sync"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["fs"] }
+zip = { version = "9.9.0", default-features = false }
 
 [profile.release]
 strip = true
