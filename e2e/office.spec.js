@@ -20,11 +20,14 @@ async function login(page) {
 	expect(caps.enabled, 'office server reachable and discovery parsed').toBe(true);
 }
 
-/** True if any XML part of the OOXML file contains `text`. */
+/** True if the text content of any XML part of the OOXML file contains `text`. */
 async function containsText(bytes, text) {
 	const zip = await JSZip.loadAsync(bytes);
 	for (const name of Object.keys(zip.files)) {
-		if (name.endsWith('.xml') && (await zip.file(name).async('string')).includes(text)) return true;
+		if (!name.endsWith('.xml')) continue;
+		// Text only: office apps split runs freely (spell-check marks, revision ids).
+		const xml = (await zip.file(name).async('string')).replace(/<[^>]+>/g, '');
+		if (xml.includes(text)) return true;
 	}
 	return false;
 }
@@ -41,6 +44,10 @@ async function editAndSave(page, file, marker) {
 	// retry until typing sticks.
 	for (let attempt = 0; attempt < 24; attempt++) {
 		await page.waitForTimeout(5000);
+		// Close welcome/what's-new dialogs that would swallow the typing.
+		await page.keyboard.press('Escape');
+		await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+		await page.keyboard.press('Escape');
 		await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 		await page.keyboard.type(` ${marker}`, { delay: 20 });
 		await page.keyboard.press('Enter');
