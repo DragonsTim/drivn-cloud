@@ -34,7 +34,6 @@ test('edit and save a document in the office editor', async ({ page }) => {
 	expect(caps.extensions.docx).toContain('edit');
 
 	const file = await upload(page.request, `e2e-${Date.now()}.docx`, await readFile(new URL('./fixtures/letter.docx', import.meta.url)));
-	const before = file.modified_at;
 
 	await page.goto(`/edit/${file.id}`);
 	const frame = page.locator('iframe[title="Office editor"]');
@@ -45,6 +44,8 @@ test('edit and save a document in the office editor', async ({ page }) => {
 	const box = await frame.boundingBox();
 	let typed = false;
 	for (let attempt = 0; attempt < 24 && !typed; attempt++) {
+		// A fresh editor session if nothing got saved (the office server may still be restarting).
+		if (attempt > 0 && attempt % 6 === 0) await page.reload();
 		await page.waitForTimeout(5000);
 		// Close welcome/what's-new dialogs that would swallow the typing.
 		await page.keyboard.press('Escape');
@@ -55,8 +56,7 @@ test('edit and save a document in the office editor', async ({ page }) => {
 		await page.keyboard.type(` ${MARKER}`, { delay: 20 });
 		await page.keyboard.press('Control+s');
 		await page.waitForTimeout(3000);
-		const info = await (await page.request.get(`/api/files/${file.id}`)).json();
-		typed = info.modified_at !== before || (await documentText(page.request, file.id)).includes(MARKER);
+		typed = (await documentText(page.request, file.id)).includes(MARKER);
 	}
 	// Leaving the editor makes both servers write back unsaved changes.
 	await page.goto('/');
