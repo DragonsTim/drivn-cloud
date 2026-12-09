@@ -120,6 +120,10 @@ jobs:
           DRIVN_OFFICE_URL=${{ matrix.office_url }}
           DRIVN_OFFICE_PUBLIC_URL=http://localhost:9980
           EOF
+          if [ "${{ matrix.office }}" = collabora ]; then
+            mkdir -p data/collabora && openssl genrsa -traditional -out data/collabora/proof_key 2048
+            sudo chown 1001 data/collabora/proof_key && sudo chmod 400 data/collabora/proof_key
+          fi
           docker compose --profile ${{ matrix.office }} up -d --no-build
           for i in $(seq 1 60); do curl -sf localhost:8080/api/health >/dev/null && break; sleep 2; done
           for i in $(seq 1 150); do curl -sf localhost:9980/hosting/discovery >/dev/null && break; sleep 2; done
@@ -140,7 +144,9 @@ jobs:
           npx playwright test
       - name: Server logs
         if: always()
-        run: docker compose --profile ${{ matrix.office }} logs --no-color --tail 300
+        run: |
+          docker compose --profile ${{ matrix.office }} logs --no-color --tail 300 drivn ${{ matrix.office }}
+          docker compose exec -T onlyoffice sh -c 'tail -n 150 /var/log/onlyoffice/documentserver/docservice/out.log' 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

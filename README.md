@@ -31,6 +31,9 @@ Drivn stays small without it. To edit DOCX/XLSX/PPTX in the browser, start an of
 
 ```bash
 cp .env.example .env   # then uncomment the office settings
+# Collabora needs a WOPI proof key, created once:
+mkdir -p data/collabora && openssl genrsa -traditional -out data/collabora/proof_key 2048
+sudo chown 1001 data/collabora/proof_key && sudo chmod 400 data/collabora/proof_key
 docker compose --profile collabora up -d    # ~1 GB RAM
 # or
 docker compose --profile onlyoffice up -d   # best DOCX fidelity, ~4 GB RAM

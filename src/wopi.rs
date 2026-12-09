@@ -72,6 +72,23 @@ pub fn routes() -> Router<AppState> {
             get(check_file_info).post(file_operation),
         )
         .route("/wopi/files/{id}/contents", get(get_file).post(put_file))
+        .layer(axum::middleware::from_fn(log_failures))
+}
+
+/// Logs WOPI calls that didn't succeed: the office server only shows users a generic error.
+async fn log_failures(req: Request, next: axum::middleware::Next) -> Response {
+    let (method, path) = (req.method().clone(), req.uri().path().to_string());
+    let op = req
+        .headers()
+        .get("X-WOPI-Override")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let res = next.run(req).await;
+    if !res.status().is_success() && path.starts_with("/wopi/") {
+        eprintln!("wopi: {method} {path} {op} -> {}", res.status());
+    }
+    res
 }
 
 /// Extracts `<action ext=".." name=".." urlsrc=".."/>` entries from a WOPI discovery document.

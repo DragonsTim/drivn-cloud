@@ -27,9 +27,12 @@ services:
         --o:ssl.enable=false
         --o:ssl.termination=false
         --o:net.frame_ancestors=${DRIVN_PUBLIC_HOST:-localhost:8080}
-    # The image ships without a WOPI proof key, and Drivn refuses unsigned requests:
-    # generate one on start (a new key after recreation is fine, Drivn refetches discovery).
-    entrypoint: ["/bin/bash", "-c", "coolconfig generate-proof-key >/dev/null 2>&1; exec /start-collabora-online.sh"]
+    # The image ships without a WOPI proof key and Drivn refuses unsigned requests.
+    # Create one once before the first start (see README):
+    #   mkdir -p data/collabora && openssl genrsa -traditional -out data/collabora/proof_key 2048
+    #   sudo chown 1001 data/collabora/proof_key && chmod 400 data/collabora/proof_key
+    volumes:
+      - ./data/collabora/proof_key:/etc/coolwsd/proof_key:ro
     cap_add:
       - MKNOD
     restart: unless-stopped
