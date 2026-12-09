@@ -20,3 +20,7 @@ Desktop and mobile sync clients come later, once the web app is solid.
 2. **Preview & sharing:** in-browser viewers, share links (password, expiry), thumbnails
 3. **Office module:** WOPI integration with Collabora or OnlyOffice
 4. **Later:** WebDAV, sync clients, S3 storage, versioning
+
+## License
+
+Drivn is licensed under the [GNU Affero General Public License v3.0](LICENSE).
