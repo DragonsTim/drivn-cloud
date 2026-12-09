@@ -14,6 +14,13 @@ A lightweight, self-hosted cloud drive. One Docker container, Google Drive-like 
 
 Desktop and mobile sync clients come later, once the web app is solid.
 
+## Tech stack
+
+- **Backend:** Rust ([axum](https://github.com/tokio-rs/axum) on tokio)
+- **Database:** SQLite by default
+- **Frontend:** SvelteKit, built as a static SPA and embedded in the binary
+- **Delivery:** a single binary in a single Docker image (amd64 and arm64)
+
 ## Roadmap
 
 1. **Core MVP:** login, users, upload/download, folders, rename/move/delete, trash, search, Docker image
