@@ -1,20 +1,34 @@
+mod db;
+
+use std::path::PathBuf;
+
 use axum::{
     Router,
+    extract::State,
     http::{StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::get,
 };
 use rust_embed::Embed;
+use sqlx::SqlitePool;
 
 /// The SvelteKit build output, embedded into the binary at compile time.
 #[derive(Embed)]
 #[folder = "web/build/"]
 struct Assets;
 
-fn app() -> Router {
+fn app(db: SqlitePool) -> Router {
     Router::new()
-        .route("/api/health", get(|| async { "ok" }))
+        .route("/api/health", get(health))
         .fallback(static_handler)
+        .with_state(db)
+}
+
+async fn health(State(db): State<SqlitePool>) -> StatusCode {
+    match sqlx::query("SELECT 1").execute(&db).await {
+        Ok(_) => StatusCode::OK,
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+    }
 }
 
 async fn static_handler(uri: Uri) -> Response {
@@ -37,11 +51,21 @@ async fn static_handler(uri: Uri) -> Response {
 #[tokio::main]
 async fn main() {
     let addr = std::env::var("DRIVN_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
+    let data_dir = PathBuf::from(std::env::var("DRIVN_DATA_DIR").unwrap_or_else(|_| "data".into()));
+    std::fs::create_dir_all(&data_dir)
+        .unwrap_or_else(|e| panic!("failed to create data dir {}: {e}", data_dir.display()));
+    let db = db::open(&data_dir.join("drivn.db"))
+        .await
+        .unwrap_or_else(|e| panic!("failed to open database: {e}"));
+
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .unwrap_or_else(|e| panic!("failed to bind {addr}: {e}"));
-    println!("Drivn listening on http://{addr}");
-    axum::serve(listener, app()).await.expect("server error");
+    println!(
+        "Drivn listening on http://{addr}, data in {}",
+        data_dir.display()
+    );
+    axum::serve(listener, app(db)).await.expect("server error");
 }
 
 #[cfg(test)]
@@ -52,7 +76,8 @@ mod tests {
     use tower::ServiceExt;
 
     async fn get(path: &str) -> Response {
-        app()
+        let db = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        app(db)
             .oneshot(Request::get(path).body(Body::empty()).unwrap())
             .await
             .unwrap()

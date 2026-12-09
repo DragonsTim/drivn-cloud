@@ -34,6 +34,13 @@ For frontend work, run `npm run dev` in `web/` alongside `cargo run`; Vite proxi
 
 With Docker: `docker compose up --build`.
 
+### Configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `DRIVN_ADDR` | `0.0.0.0:8080` | Address the server listens on |
+| `DRIVN_DATA_DIR` | `./data` (`/data` in Docker) | Database and files; back up this directory |
+
 ## Roadmap
 
 1. **Core MVP:** login, users, upload/download, folders, rename/move/delete, trash, search, Docker image

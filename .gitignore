@@ -3,3 +3,4 @@
 /web/build
 /web/.svelte-kit
 /.claude/launch.json
+/data
