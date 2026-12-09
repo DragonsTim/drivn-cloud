@@ -78,10 +78,11 @@ async fn zip_public(
 /// One archive member: path inside the ZIP and, for files, the blob id and size.
 struct Member {
     path: String,
-    file: Option<(i64, i64)>,
+    /// Files: where the contents are on disk, and the size.
+    file: Option<(std::path::PathBuf, i64)>,
 }
 
-async fn members(db: &SqlitePool, roots: &[Entry]) -> Result<Vec<Member>> {
+async fn members(db: &SqlitePool, cfg: &Config, roots: &[Entry]) -> Result<Vec<Member>> {
     let mut out = Vec::new();
     let mut top = HashSet::new();
     for root in roots {
@@ -92,21 +93,25 @@ async fn members(db: &SqlitePool, roots: &[Entry]) -> Result<Vec<Member>> {
             name = files::numbered(&root.name, n);
             n += 1;
         }
-        let rows: Vec<(i64, String, bool, i64)> = sqlx::query_as(
-            "WITH RECURSIVE t(id, path, is_dir, size) AS (
-                SELECT id, ?2, is_dir, size FROM files WHERE id = ?1
-                UNION ALL SELECT f.id, t.path || '/' || f.name, f.is_dir, f.size
+        let rows: Vec<(i64, String, bool, i64, Option<String>)> = sqlx::query_as(
+            "WITH RECURSIVE t(id, path, is_dir, size, disk_path) AS (
+                SELECT id, ?2, is_dir, size, disk_path FROM files WHERE id = ?1
+                UNION ALL SELECT f.id, t.path || '/' || f.name, f.is_dir, f.size, f.disk_path
                 FROM files f JOIN t ON f.parent_id = t.id WHERE f.trashed_at IS NULL)
-             SELECT id, path, is_dir, size FROM t ORDER BY path",
+             SELECT id, path, is_dir, size, disk_path FROM t ORDER BY path",
         )
         .bind(root.id)
         .bind(&name)
         .fetch_all(db)
         .await?;
-        out.extend(rows.into_iter().map(|(id, path, is_dir, size)| Member {
-            path,
-            file: (!is_dir).then_some((id, size)),
-        }));
+        out.extend(
+            rows.into_iter()
+                .map(|(id, path, is_dir, size, disk)| Member {
+                    path,
+                    file: (!is_dir)
+                        .then(|| (disk.map_or_else(|| cfg.blob_path(id), Into::into), size)),
+                }),
+        );
     }
     Ok(out)
 }
@@ -126,7 +131,7 @@ impl Write for ChannelWriter {
     }
 }
 
-fn write_zip(cfg: &Config, members: Vec<Member>, out: ChannelWriter) -> zip::result::ZipResult<()> {
+fn write_zip(members: Vec<Member>, out: ChannelWriter) -> zip::result::ZipResult<()> {
     let mut zip = ZipWriter::new_stream(io::BufWriter::with_capacity(256 * 1024, out));
     // Stored, not deflated: most drive content (photos, video, office files) is already
     // compressed, and this keeps CPU low on small machines.
@@ -134,9 +139,9 @@ fn write_zip(cfg: &Config, members: Vec<Member>, out: ChannelWriter) -> zip::res
     for m in members {
         match m.file {
             None => zip.add_directory(m.path, opts)?,
-            Some((id, size)) => {
+            Some((blob, size)) => {
                 zip.start_file(m.path, opts.large_file(size >= u32::MAX as i64))?;
-                io::copy(&mut std::fs::File::open(cfg.blob_path(id))?, &mut zip)?;
+                io::copy(&mut std::fs::File::open(blob)?, &mut zip)?;
             }
         }
     }
@@ -149,11 +154,10 @@ async fn stream_zip(db: &SqlitePool, cfg: &Arc<Config>, roots: Vec<Entry>) -> Re
         [one] if one.is_dir => format!("{}.zip", one.name),
         _ => "drivn-download.zip".into(),
     };
-    let members = members(db, &roots).await?;
+    let members = members(db, cfg, &roots).await?;
     let (tx, mut rx) = mpsc::channel(8);
-    let cfg = cfg.clone();
     tokio::task::spawn_blocking(move || {
-        if let Err(e) = write_zip(&cfg, members, ChannelWriter(tx.clone())) {
+        if let Err(e) = write_zip(members, ChannelWriter(tx.clone())) {
             // Abort the body so the client sees a failed download, not a truncated ZIP.
             let _ = tx.blocking_send(Err(io::Error::other(e)));
         }

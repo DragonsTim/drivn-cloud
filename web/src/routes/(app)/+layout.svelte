@@ -1,6 +1,6 @@
 <script>
 	import {
-		Plus, HardDrive, Users, Trash2, Shield, Search, Menu, FolderPlus, FileUp, FolderUp, Settings, LogOut, Sun, Moon, Monitor
+		Plus, HardDrive, Users, Trash2, Shield, Search, Menu, FolderPlus, FileUp, FolderUp, FileText, FileSpreadsheet, Presentation, Settings, LogOut, Sun, Moon, Monitor
 	} from '@lucide/svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
@@ -53,6 +53,17 @@
 		}
 	}
 
+	async function newDocument(kind) {
+		newMenu = false;
+		try {
+			const file = await api('/api/documents', { method: 'POST', body: { parent_id: currentFolder, kind } });
+			bump();
+			goto(`/edit/${file.id}`);
+		} catch (e) {
+			toastError(e);
+		}
+	}
+
 	function pick(input) {
 		newMenu = false;
 		input.click();
@@ -92,6 +103,12 @@
 				{#if newMenu}
 					<div class="menu" role="menu">
 						<button role="menuitem" onclick={newFolder}><FolderPlus size={18} /> New folder</button>
+						{#if session.office?.enabled}
+							<hr />
+							<button role="menuitem" onclick={() => newDocument('document')}><FileText size={18} color="#1a73e8" /> Document</button>
+							<button role="menuitem" onclick={() => newDocument('spreadsheet')}><FileSpreadsheet size={18} color="#188038" /> Spreadsheet</button>
+							<button role="menuitem" onclick={() => newDocument('presentation')}><Presentation size={18} color="#f9ab00" /> Presentation</button>
+						{/if}
 						<hr />
 						<button role="menuitem" onclick={() => pick(fileInput)}><FileUp size={18} /> File upload</button>
 						<button role="menuitem" onclick={() => pick(folderInput)}><FolderUp size={18} /> Folder upload</button>

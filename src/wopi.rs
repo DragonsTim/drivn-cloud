@@ -599,9 +599,15 @@ async fn put_file(
     }
 
     // Write to a temp file first, then atomically replace the stored contents.
-    let tmp = state
-        .cfg
-        .upload_path(&format!("wopi-{}", crate::random_token()));
+    let target = state.cfg.content_path(&entry);
+    // Temp file next to the target so the final rename is atomic (server folders may be
+    // on another filesystem than the data dir).
+    let tmp = match &entry.disk_path {
+        Some(_) => target.with_file_name(format!(".drivn-{}", crate::random_token())),
+        None => state
+            .cfg
+            .upload_path(&format!("wopi-{}", crate::random_token())),
+    };
     let mut file = tokio::io::BufWriter::new(tokio::fs::File::create(&tmp).await?);
     let mut size: i64 = 0;
     let mut stream = body.into_data_stream();
@@ -618,7 +624,7 @@ async fn put_file(
     }
     file.flush().await?;
     file.into_inner().sync_data().await?;
-    tokio::fs::rename(&tmp, state.cfg.blob_path(id)).await?;
+    tokio::fs::rename(&tmp, &target).await?;
     let _ = tokio::fs::remove_file(state.cfg.thumb_path(id)).await;
     let updated: Entry = sqlx::query_as(concat!(
         "UPDATE files SET size = ?, modified_at = unixepoch() WHERE id = ? RETURNING ",
