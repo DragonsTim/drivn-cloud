@@ -8,6 +8,7 @@
 	let shares = $state([]);
 	let links = $state([]);
 	let username = $state('');
+	let role = $state('view');
 	let password = $state('');
 	let expires = $state('');
 
@@ -27,12 +28,19 @@
 	async function addShare(e) {
 		e.preventDefault();
 		try {
-			await api(`/api/files/${item.id}/shares`, { method: 'POST', body: { username } });
+			await setRole(username, role === 'edit');
 			username = '';
 			load();
 		} catch (e) {
 			toastError(e);
 		}
+	}
+
+	const setRole = (name, can_edit) => api(`/api/files/${item.id}/shares`, { method: 'POST', body: { username: name, can_edit } });
+
+	async function changeRole(s, can_edit) {
+		await setRole(s.username, can_edit).catch(toastError);
+		load();
 	}
 
 	async function removeShare(s) {
@@ -83,13 +91,23 @@
 		<h3>People</h3>
 		<form class="inline" onsubmit={addShare}>
 			<input class="input" placeholder="Username" bind:value={username} required aria-label="Username to share with" />
+			<select class="input role" bind:value={role} aria-label="Role for new person">
+				<option value="view">Viewer</option>
+				<option value="edit">Editor</option>
+			</select>
 			<button class="btn"><UserPlus size={16} /> Add</button>
 		</form>
-		<p class="muted hint">People you add can view and download, but not change anything.</p>
+		<p class="muted hint">
+			Viewers can open and download. {item.is_dir ? 'Editors can also add, rename and delete items inside and edit documents.' : 'Editors can also edit the document.'}
+		</p>
 		<ul>
 			{#each shares as s (s.user_id)}
 				<li>
 					<span>{s.username}</span>
+					<select class="input role" value={s.can_edit ? 'edit' : 'view'} onchange={(e) => changeRole(s, e.currentTarget.value === 'edit')} aria-label="Role for {s.username}">
+						<option value="view">Viewer</option>
+						<option value="edit">Editor</option>
+					</select>
 					<button class="icon-btn" onclick={() => removeShare(s)} aria-label="Remove {s.username}"><X size={18} /></button>
 				</li>
 			{/each}
@@ -121,6 +139,10 @@
 </dialog>
 
 <style>
+	.role {
+		width: auto;
+		flex: none;
+	}
 	dialog {
 		border: none;
 		border-radius: 24px;

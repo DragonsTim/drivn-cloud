@@ -9,12 +9,14 @@
 	import { session, changes, toast, toastError, bump } from '#lib/state.svelte.js';
 	import { prompt, confirm } from '#lib/dialog.svelte.js';
 	import { enqueue, filesFromDrop } from '#lib/upload.svelte.js';
+	import { makePdfThumb } from '#lib/pdfthumb.js';
 
 	/**
 	 * load() -> Promise<items>; folderId: where drops upload to (undefined = no uploads);
-	 * column: extra list column; empty: text when there's nothing.
+	 * column: extra list column; empty: text when there's nothing;
+	 * editable: items here are inside a folder shared with the user for editing.
 	 */
-	let { load, folderId = undefined, column = null, empty } = $props();
+	let { load, folderId = undefined, column = null, empty, editable = false } = $props();
 
 	let items = $state([]);
 	let loading = $state(true);
@@ -25,6 +27,8 @@
 
 	const files = $derived(order.filter((i) => !i.is_dir));
 	const owned = (i) => i.owner_id === session.user?.id;
+	const modifiable = (i) => owned(i) || editable;
+	const isPdf = (i) => i.mime === 'application/pdf';
 
 	$effect(() => {
 		changes.version; // reload when files change elsewhere (uploads, new folder)
@@ -41,12 +45,10 @@
 	}
 
 	function download(sel) {
-		for (const f of sel.filter((i) => !i.is_dir)) {
-			const a = document.createElement('a');
-			a.href = contentUrl(f, true);
-			a.download = f.name;
-			a.click();
-		}
+		const a = document.createElement('a');
+		// One file downloads as is; folders and multiple items as one ZIP.
+		a.href = sel.length === 1 && !sel[0].is_dir ? contentUrl(sel[0], true) : `/api/zip?ids=${sel.map((i) => i.id).join(',')}`;
+		a.click();
 	}
 
 	async function rename([item]) {
@@ -79,14 +81,14 @@
 	function actions(sel) {
 		const single = sel.length === 1;
 		const allOwned = sel.every(owned);
-		const hasFiles = sel.some((i) => !i.is_dir);
+		const allModifiable = sel.every(modifiable);
 		return [
 			single && { label: 'Open', icon: ExternalLink, run: () => open(sel[0]) },
-			hasFiles && { label: 'Download', icon: Download, run: download },
+			{ label: sel.length > 1 || sel[0].is_dir ? 'Download as ZIP' : 'Download', icon: Download, run: download },
 			single && allOwned && { label: 'Share', icon: Share2, run: () => (sharing = sel[0]) },
-			single && allOwned && { label: 'Rename', icon: Pencil, run: rename, key: 'rename' },
+			single && allModifiable && { label: 'Rename', icon: Pencil, run: rename, key: 'rename' },
 			allOwned && { label: 'Move', icon: FolderInput, run: () => (moving = sel) },
-			allOwned && { label: 'Move to trash', icon: Trash2, run: trash, key: 'delete', danger: true }
+			allModifiable && { label: 'Move to trash', icon: Trash2, run: trash, key: 'delete', danger: true }
 		].filter(Boolean);
 	}
 
@@ -103,7 +105,8 @@
 	ondropfiles={folderId !== undefined ? ondropfiles : null}
 	onmove={folderId !== undefined ? (ids, folder) => moveTo(ids, folder.id) : null}
 	{column}
-	thumb={(i) => (i.mime?.startsWith('image/') ? thumbUrl(i) : null)}
+	thumb={(i) => (i.mime?.startsWith('image/') || isPdf(i) ? thumbUrl(i) : null)}
+	thumbmissing={(i) => (isPdf(i) ? makePdfThumb(i) : Promise.resolve(false))}
 	{empty}
 	bind:order
 />
@@ -113,7 +116,7 @@
 		items={files}
 		bind:index={viewerIndex}
 		url={contentUrl}
-		canEdit={owned(files[viewerIndex])}
+		canEdit={modifiable(files[viewerIndex]) || files[viewerIndex].can_edit}
 		onshare={owned(files[viewerIndex]) ? (i) => (sharing = i) : null}
 		onclose={() => (viewerIndex = null)}
 	/>

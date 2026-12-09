@@ -8,7 +8,8 @@
 	 * items: entries to show
 	 * actions(selected) -> [{label, icon, run(selected), key?: 'delete'|'rename', danger?}]
 	 * onopen(item), ondropfiles(dataTransfer) for uploads, onmove(ids, folder) for drag-to-move
-	 * column: extra column {label, value(item)}; thumb(item) -> url | null
+	 * column: extra column {label, value(item)}; thumb(item) -> url | null;
+	 * thumbmissing(item) -> Promise<bool>: try to create a missing thumbnail (true = retry)
 	 */
 	let {
 		items = [],
@@ -19,6 +20,7 @@
 		onmove = null,
 		column = null,
 		thumb = null,
+		thumbmissing = null,
 		empty = 'Nothing here yet',
 		order = $bindable([]) // out: items in display order, so the viewer pages through them the same way
 	} = $props();
@@ -181,6 +183,14 @@
 			ondropfiles(e.dataTransfer);
 		}
 	}
+
+	async function thumbError(item, img) {
+		img.style.display = 'none';
+		if (await thumbmissing?.(item)) {
+			img.src = `${thumb(item)}&retry=1`;
+			img.style.display = '';
+		}
+	}
 </script>
 
 <svelte:window onclick={() => (menu = null)} onkeydown={(e) => e.key === 'Escape' && (menu = null)} />
@@ -284,7 +294,7 @@
 						{#if !item.is_dir}
 							<div class="preview">
 								{#if thumb?.(item)}
-									<img src={thumb(item)} alt="" loading="lazy" draggable="false" onerror={(e) => (e.currentTarget.style.display = 'none')} />
+									<img src={thumb(item)} alt="" loading="lazy" draggable="false" onerror={(e) => thumbError(item, e.currentTarget)} />
 								{/if}
 								<FileIcon {item} size={48} />
 							</div>
@@ -486,6 +496,7 @@
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
+		object-position: top; /* documents: show the start of page 1 */
 		z-index: 1;
 	}
 	.menu {
