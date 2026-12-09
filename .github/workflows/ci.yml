@@ -124,7 +124,8 @@ jobs:
             mkdir -p data/collabora && openssl genrsa -traditional -out data/collabora/proof_key 2048
             sudo chown 1001 data/collabora/proof_key && sudo chmod 400 data/collabora/proof_key
           fi
-          docker compose --profile ${{ matrix.office }} up -d --no-build
+          mkdir -p e2e/media
+          docker compose -f docker-compose.yml -f e2e/compose.e2e.yml --profile ${{ matrix.office }} up -d --no-build
           for i in $(seq 1 60); do curl -sf localhost:8080/api/health >/dev/null && break; sleep 2; done
           for i in $(seq 1 150); do curl -sf localhost:9980/hosting/discovery >/dev/null && break; sleep 2; done
           curl -sf localhost:9980/hosting/discovery | grep -o '<proof-key[^>]*' | cut -c1-80
@@ -138,6 +139,7 @@ jobs:
         env:
           DRIVN_ADMIN_USER: admin
           DRIVN_ADMIN_PASSWORD: e2e-test-pass
+          E2E_MOUNT_DIR: ${{ github.workspace }}/e2e/media
         run: |
           npm ci
           npx playwright install --with-deps chromium

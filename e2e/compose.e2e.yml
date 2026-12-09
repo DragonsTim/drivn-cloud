@@ -1,0 +1,7 @@
+# Added in CI on top of docker-compose.yml: a host folder mounted into Drivn as a server folder.
+services:
+  drivn:
+    environment:
+      DRIVN_MOUNTS: Media=/mnt/media
+    volumes:
+      - ./e2e/media:/mnt/media

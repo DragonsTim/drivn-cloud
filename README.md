@@ -12,7 +12,8 @@ A lightweight, self-hosted cloud drive. One Docker container, Google Drive-like 
 - **Built-in viewers:** PDF, DOCX, XLSX/CSV, PPTX (basic), images, video, audio, Markdown and code, all rendered in the browser; thumbnails for images and PDFs
 - **Sharing:** links with optional password and expiry; share with other users as viewer or editor
 - **Users:** first-run admin setup, admin user management, change password
-- **Optional office editing:** Collabora Online or ONLYOFFICE via WOPI, as a separate container
+- **Server folders:** show folders from the server (e.g. `/mnt/media`) in the drive with `DRIVN_MOUNTS`; browse, upload, rename, move, trash, share, ZIP and edit work on the real files, optionally read-only
+- **Optional office editing:** Collabora Online or ONLYOFFICE via WOPI, as a separate container; create new documents, spreadsheets and presentations from the New menu
 - **Light:** a single 8.5 MB binary; about 25 MB RAM idle, about 35 MB while streaming a 200 MB upload and download
 
 ## Quick start
@@ -45,6 +46,19 @@ Security: every request from the office server must carry a valid WOPI proof sig
 
 ## Configuration
 
+Server folders: mount the host folder into the container and name it in `DRIVN_MOUNTS`:
+
+```yaml
+# docker-compose.yml, service drivn
+    volumes:
+      - ./data:/data
+      - /mnt/media:/mnt/media
+    environment:
+      DRIVN_MOUNTS: Media=/mnt/media
+```
+
+The folder appears in the first admin's drive and can be shared like any other. Changes made directly on the server show up when a folder is opened (and in an hourly full scan). Items trashed in Drivn are kept in `.drivn-trash` inside the server folder until deleted for good.
+
 All settings are environment variables (see [.env.example](.env.example)).
 
 | Variable | Default | Description |
@@ -54,6 +68,7 @@ All settings are environment variables (see [.env.example](.env.example)).
 | `DRIVN_PUBLIC_URL` | – | Public URL; `https://` enables secure cookies |
 | `DRIVN_ADMIN_USER`, `DRIVN_ADMIN_PASSWORD` | – | Create the first admin on startup instead of in the browser |
 | `DRIVN_MAX_UPLOAD_MB` | unlimited | Maximum upload size |
+| `DRIVN_MOUNTS` | – | Server folders shown in the drive, e.g. `Media=/mnt/media,Backups=/mnt/backups:ro` |
 | `DRIVN_OFFICE_URL` | – | Office server as reachable from Drivn; enables office editing |
 | `DRIVN_OFFICE_PUBLIC_URL` | `DRIVN_OFFICE_URL` | Office server as reachable from browsers |
 | `DRIVN_WOPI_BASE_URL` | `DRIVN_PUBLIC_URL` | Drivn as reachable from the office server |
