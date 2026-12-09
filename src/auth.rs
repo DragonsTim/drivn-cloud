@@ -301,6 +301,10 @@ async fn setup(
     let id = insert_first_admin(&state.db, username, &c.password)
         .await?
         .ok_or(AppError::Forbidden)?;
+    // Server folders (DRIVN_MOUNTS) belong to the first admin, who exists only now.
+    if let Err(e) = crate::mounts::ensure_roots(&state).await {
+        eprintln!("mounting server folders failed: {e:?}");
+    }
     let jar = start_session(&state, jar, id).await?;
     Ok((
         jar,

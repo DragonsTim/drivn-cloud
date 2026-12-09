@@ -35,6 +35,7 @@ pub fn routes() -> Router<AppState> {
             get(thumbnail).put(put_thumbnail),
         )
         .route("/api/folders", post(create_folder))
+        .route("/api/documents", post(create_document))
         .route("/api/trash", get(list_trash).delete(empty_trash))
         .route("/api/trash/{id}", delete(purge))
         .route("/api/trash/{id}/restore", post(restore))
@@ -57,6 +58,14 @@ pub struct Entry {
     pub mime: String,
     pub created_at: i64,
     pub modified_at: i64,
+    /// Location on disk for items inside a server folder (never sent to clients).
+    #[serde(skip)]
+    pub disk_path: Option<String>,
+    /// This folder is a server folder (DRIVN_MOUNTS) itself.
+    pub mount: bool,
+    /// Inside a read-only server folder.
+    #[serde(skip)]
+    pub read_only: bool,
 }
 
 pub fn validate_name(name: &str) -> Result<&str> {
@@ -115,10 +124,19 @@ pub async fn get_access(db: &SqlitePool, user: &User, id: i64) -> Result<Item> {
     .fetch_optional(db)
     .await?
     .ok_or(AppError::NotFound)?;
+    // Read-only server folders cap everyone, including the owner, at viewing.
+    let cap = |a: Access| {
+        if entry.read_only {
+            a.min(Access::View)
+        } else {
+            a
+        }
+    };
     if entry.owner_id == user.id {
+        let access = cap(Access::Owner);
         return Ok(Item {
             entry,
-            access: Access::Owner,
+            access,
             share_root: false,
         });
     }
@@ -133,11 +151,11 @@ pub async fn get_access(db: &SqlitePool, user: &User, id: i64) -> Result<Item> {
     .bind(user.id)
     .fetch_one(db)
     .await?;
-    let access = match can_edit {
+    let access = cap(match can_edit {
         None => return Err(AppError::NotFound),
         Some(1) => Access::Edit,
         Some(_) => Access::View,
-    };
+    });
     Ok(Item {
         entry,
         access,
@@ -154,6 +172,11 @@ pub async fn get_readable(db: &SqlitePool, user: &User, id: i64) -> Result<Entry
 /// for editing (but not the shared item itself).
 pub async fn get_modifiable(db: &SqlitePool, user: &User, id: i64) -> Result<Entry> {
     let item = get_access(db, user, id).await?;
+    if item.entry.mount {
+        return Err(bad(
+            "server folders are configured with DRIVN_MOUNTS and can't be changed here",
+        ));
+    }
     match item.access {
         Access::Owner => Ok(item.entry),
         Access::Edit if !item.share_root => Ok(item.entry),
@@ -174,6 +197,22 @@ pub async fn is_within(db: &SqlitePool, id: i64, ancestor: i64) -> Result<bool> 
     .fetch_one(db)
     .await?;
     Ok(found)
+}
+
+pub async fn entry_by_id(db: &SqlitePool, id: i64) -> Result<Entry> {
+    sqlx::query_as(concat!("SELECT ", cols!(), " FROM files WHERE id = ?"))
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(AppError::NotFound)
+}
+
+/// Disk folder of `parent` if it is (inside) a server folder.
+async fn disk_dir(db: &SqlitePool, parent: Option<i64>) -> Result<Option<std::path::PathBuf>> {
+    Ok(match parent {
+        Some(pid) => entry_by_id(db, pid).await?.disk_path.map(Into::into),
+        None => None,
+    })
 }
 
 /// Folder `user` may add items to; None = their drive root. Returns (owner of new items, folder).
@@ -205,7 +244,7 @@ pub fn numbered(name: &str, n: u32) -> String {
     format!("{stem} ({n}){ext}")
 }
 
-async fn unique_name(
+pub async fn unique_name(
     tx: &mut Transaction<'_, Sqlite>,
     owner: i64,
     parent: Option<i64>,
@@ -250,9 +289,12 @@ async fn list(
 ) -> Result<Json<Vec<Entry>>> {
     let rows = match q.parent {
         Some(pid) => {
-            if !get_readable(&state.db, &user, pid).await?.is_dir {
+            let dir = get_readable(&state.db, &user, pid).await?;
+            if !dir.is_dir {
                 return Err(bad("not a folder"));
             }
+            // Pick up changes made directly on the server.
+            crate::mounts::sync_dir(&state, &dir).await?;
             sqlx::query_as(concat!(
                 "SELECT ",
                 cols!(),
@@ -343,16 +385,79 @@ async fn create_folder(
 ) -> Result<Json<Entry>> {
     let name = validate_name(&body.name)?;
     let (owner, parent) = writable_folder(&state.db, &user, body.parent_id).await?;
+    let disk = disk_dir(&state.db, parent).await?.map(|d| d.join(name));
+    let mut tx = state.db.begin().await?;
     let entry = sqlx::query_as(concat!(
-        "INSERT INTO files (owner_id, parent_id, name, is_dir) VALUES (?, ?, ?, 1) RETURNING ",
+        "INSERT INTO files (owner_id, parent_id, name, is_dir, disk_path) VALUES (?, ?, ?, 1, ?) RETURNING ",
         cols!()
     ))
     .bind(owner)
     .bind(parent)
     .bind(name)
-    .fetch_one(&state.db)
+    .bind(disk.as_ref().map(|d| d.to_string_lossy().into_owned()))
+    .fetch_one(&mut *tx)
     .await?;
+    if let Some(d) = &disk {
+        if tokio::fs::symlink_metadata(d).await.is_ok() {
+            return Err(AppError::Conflict(
+                "an item with this name already exists on the server".into(),
+            ));
+        }
+        tokio::fs::create_dir(d).await?;
+    }
+    tx.commit().await?;
     Ok(Json(entry))
+}
+
+#[derive(Deserialize)]
+struct NewDocument {
+    parent_id: Option<i64>,
+    /// "document", "spreadsheet" or "presentation"
+    kind: String,
+    name: Option<String>,
+}
+
+/// Creates an empty office file from a built-in template, ready to open in the editor.
+async fn create_document(
+    State(state): State<AppState>,
+    user: User,
+    Json(body): Json<NewDocument>,
+) -> Result<Json<Entry>> {
+    let (default_name, ext, template): (&str, &str, &[u8]) = match body.kind.as_str() {
+        "document" => (
+            "Untitled document",
+            "docx",
+            include_bytes!("templates/blank.docx"),
+        ),
+        "spreadsheet" => (
+            "Untitled spreadsheet",
+            "xlsx",
+            include_bytes!("templates/blank.xlsx"),
+        ),
+        "presentation" => (
+            "Untitled presentation",
+            "pptx",
+            include_bytes!("templates/blank.pptx"),
+        ),
+        _ => return Err(bad("unknown document kind")),
+    };
+    let stem = validate_name(body.name.as_deref().unwrap_or(default_name))?;
+    let name = if stem.to_lowercase().ends_with(&format!(".{ext}")) {
+        stem.to_string()
+    } else {
+        format!("{stem}.{ext}")
+    };
+    // Same path as an upload, so server folders, naming and permissions behave identically.
+    writable_folder(&state.db, &user, body.parent_id).await?;
+    let up = Upload {
+        id: random_token(),
+        parent_id: body.parent_id,
+        name,
+        size: template.len() as i64,
+        received: template.len() as i64,
+    };
+    tokio::fs::write(state.cfg.upload_path(&up.id), template).await?;
+    Ok(Json(finish_upload(&state, &user, up).await?))
 }
 
 /// Distinguishes a missing field (None) from an explicit null (Some(None)).
@@ -392,20 +497,52 @@ async fn update(
         }
         entry.parent_id = parent;
     }
-    let entry = sqlx::query_as(concat!(
+    // Inside server folders, apply the rename/move to the real files too.
+    let new_disk = disk_dir(&state.db, entry.parent_id)
+        .await?
+        .map(|d| d.join(&entry.name));
+    match (&entry.disk_path, &new_disk) {
+        (None, None) => {}
+        (Some(old), Some(new))
+            if state.cfg.mount_of(old) == state.cfg.mount_of(&new.to_string_lossy()) => {}
+        _ => {
+            return Err(bad(
+                "items can't be moved between server folders and the drive",
+            ));
+        }
+    }
+    let mut tx = state.db.begin().await?;
+    let updated: Entry = sqlx::query_as(concat!(
         "UPDATE files SET name = ?, parent_id = ? WHERE id = ? RETURNING ",
         cols!()
     ))
     .bind(&entry.name)
     .bind(entry.parent_id)
     .bind(id)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
-    Ok(Json(entry))
+    if let (Some(old), Some(new)) = (&entry.disk_path, &new_disk)
+        && std::path::Path::new(old) != new.as_path()
+    {
+        crate::mounts::rename_no_clobber(old, new).await?;
+        tx.commit().await?;
+        crate::mounts::repoint(&state.db, old, &new.to_string_lossy()).await?;
+        return Ok(Json(entry_by_id(&state.db, id).await?));
+    }
+    tx.commit().await?;
+    Ok(Json(updated))
 }
 
 async fn trash(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Result<()> {
-    get_modifiable(&state.db, &user, id).await?;
+    let entry = get_modifiable(&state.db, &user, id).await?;
+    if let Some(old) = &entry.disk_path {
+        // Park server files in the mount's trash folder until restored or deleted.
+        let dest = crate::mounts::trash_dir(&state, old)
+            .await?
+            .join(format!("{id}-{}", entry.name));
+        crate::mounts::rename_no_clobber(old, &dest).await?;
+        crate::mounts::repoint(&state.db, old, &dest.to_string_lossy()).await?;
+    }
     sqlx::query(concat!(
         subtree!(),
         " UPDATE files SET trashed_at = ?2 WHERE id IN (SELECT id FROM sub) AND trashed_at IS NULL"
@@ -463,12 +600,27 @@ async fn restore(
         }
         None => true,
     };
-    let parent = if parent_ok {
+    let mut parent = if parent_ok {
         item.entry.parent_id
     } else {
         None
     };
+    // Server files go back into their server folder, never into the drive root.
+    if parent.is_none()
+        && let Some(p) = &item.entry.disk_path
+    {
+        parent = Some(crate::mounts::root_of(&state, p).await?.id);
+    }
     let name = unique_name(&mut tx, user.id, parent, &item.entry.name).await?;
+    let new_disk = match &item.entry.disk_path {
+        Some(_) => Some(
+            disk_dir(&state.db, parent)
+                .await?
+                .ok_or_else(|| bad("the server folder is gone"))?
+                .join(&name),
+        ),
+        None => None,
+    };
     // Rename first: trashed rows are outside the unique index, so this can't conflict.
     let _: Entry = sqlx::query_as(concat!(
         "UPDATE files SET name = ?, parent_id = ? WHERE id = ? RETURNING ",
@@ -487,6 +639,12 @@ async fn restore(
     .bind(item.trashed_at)
     .execute(&mut *tx)
     .await?;
+    if let (Some(old), Some(new)) = (&item.entry.disk_path, &new_disk) {
+        crate::mounts::rename_no_clobber(old, new).await?;
+        tx.commit().await?;
+        crate::mounts::repoint(&state.db, old, &new.to_string_lossy()).await?;
+        return Ok(Json(entry_by_id(&state.db, id).await?));
+    }
     let entry = sqlx::query_as(concat!("SELECT ", cols!(), " FROM files WHERE id = ?"))
         .bind(id)
         .fetch_one(&mut *tx)
@@ -497,6 +655,14 @@ async fn restore(
 
 /// Permanently deletes `id` and everything below it, rows and contents.
 async fn delete_tree(state: &AppState, id: i64) -> Result<()> {
+    if let Some(path) = entry_by_id(&state.db, id).await?.disk_path {
+        let res = match tokio::fs::symlink_metadata(&path).await {
+            Ok(m) if m.is_dir() => tokio::fs::remove_dir_all(&path).await,
+            Ok(_) => tokio::fs::remove_file(&path).await,
+            Err(_) => Ok(()), // already gone on disk
+        };
+        res?;
+    }
     let blobs: Vec<(i64,)> = sqlx::query_as(concat!(
         subtree!(),
         " SELECT f.id FROM files f JOIN sub ON f.id = sub.id WHERE f.is_dir = 0"
@@ -568,7 +734,7 @@ async fn search(
             SELECT id, parent_id, '' FROM m
             UNION ALL SELECT p.id, f.parent_id, f.name || '/' || p.path FROM p JOIN files f ON f.id = p.cur)
          SELECT f.id, f.owner_id, f.parent_id, f.name, f.is_dir, f.size, f.mime, f.created_at,
-                f.modified_at, p.path
+                f.modified_at, f.disk_path, f.mount, f.read_only, p.path
          FROM p JOIN files f ON f.id = p.id WHERE p.cur IS NULL ORDER BY f.is_dir DESC, f.name",
     )
     .bind(user.id)
@@ -607,7 +773,7 @@ pub async fn serve_entry(
         &entry.mime
     };
     let mut res = ServeFile::new_with_mime(
-        cfg.blob_path(entry.id),
+        cfg.content_path(entry),
         &mime
             .parse()
             .unwrap_or(mime_guess::mime::APPLICATION_OCTET_STREAM),
@@ -697,7 +863,7 @@ pub async fn serve_thumbnail(cfg: &Config, entry: &Entry) -> Result<Response> {
     let data = match cached {
         Ok(d) => d,
         Err(_) => {
-            let src = cfg.blob_path(entry.id);
+            let src = cfg.content_path(entry);
             let data =
                 tokio::task::spawn_blocking(move || -> std::result::Result<Vec<u8>, String> {
                     let img = image::ImageReader::open(&src)
@@ -946,22 +1112,37 @@ async fn finish_upload(state: &AppState, user: &User, up: Upload) -> Result<Entr
     let (owner, parent) = writable_folder(&state.db, user, up.parent_id)
         .await
         .unwrap_or((user.id, None));
+    let dir = disk_dir(&state.db, parent).await?;
     let mut tx = state.db.begin().await?;
-    let name = unique_name(&mut tx, owner, parent, &up.name).await?;
-    let entry: Entry = sqlx::query_as(concat!("INSERT INTO files (owner_id, parent_id, name, is_dir, size, mime) VALUES (?, ?, ?, 0, ?, ?)
+    let mut name = unique_name(&mut tx, owner, parent, &up.name).await?;
+    // In server folders, also avoid files the index hasn't seen yet.
+    if let Some(dir) = &dir {
+        let mut n = 1;
+        while tokio::fs::symlink_metadata(dir.join(&name)).await.is_ok() {
+            name = numbered(&up.name, n);
+            n += 1;
+        }
+    }
+    let disk = dir.map(|d| d.join(&name));
+    let entry: Entry = sqlx::query_as(concat!("INSERT INTO files (owner_id, parent_id, name, is_dir, size, mime, disk_path) VALUES (?, ?, ?, 0, ?, ?, ?)
          RETURNING ", cols!()))
         .bind(owner)
     .bind(parent)
     .bind(name)
     .bind(up.size)
     .bind(mime)
+    .bind(disk.as_ref().map(|d| d.to_string_lossy().into_owned()))
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query("DELETE FROM uploads WHERE id = ?")
         .bind(&up.id)
         .execute(&mut *tx)
         .await?;
-    tokio::fs::rename(state.cfg.upload_path(&up.id), state.cfg.blob_path(entry.id)).await?;
+    crate::mounts::move_file(
+        &state.cfg.upload_path(&up.id),
+        &state.cfg.content_path(&entry),
+    )
+    .await?;
     tx.commit().await?;
     Ok(entry)
 }
@@ -1417,5 +1598,73 @@ pub mod tests {
             .write_to(&mut out, image::ImageFormat::Png)
             .unwrap();
         out.into_inner()
+    }
+
+    #[tokio::test]
+    async fn new_office_documents_from_templates() {
+        let app = TestApp::new().await;
+        let admin = app.admin().await;
+        let docs = folder(&app, &admin, None, "Docs").await;
+        for (kind, name) in [
+            ("document", "Untitled document.docx"),
+            ("spreadsheet", "Untitled spreadsheet.xlsx"),
+            ("presentation", "Untitled presentation.pptx"),
+        ] {
+            let res = app
+                .req(
+                    "POST",
+                    "/api/documents",
+                    Some(&admin),
+                    Some(json!({"kind": kind, "parent_id": docs})),
+                )
+                .await;
+            assert_eq!(res.status, StatusCode::OK);
+            let e = res.json();
+            assert_eq!(e["name"], name);
+            assert_eq!(e["parent_id"], docs);
+            let body = app
+                .req(
+                    "GET",
+                    &format!("/api/files/{}/content", e["id"]),
+                    Some(&admin),
+                    None,
+                )
+                .await
+                .body;
+            assert!(
+                body.starts_with(b"PK"),
+                "{kind} template is a ZIP container"
+            );
+        }
+        // Same name again gets a number; custom names keep their extension.
+        let e = app
+            .req(
+                "POST",
+                "/api/documents",
+                Some(&admin),
+                Some(json!({"kind": "document", "parent_id": docs})),
+            )
+            .await
+            .json();
+        assert_eq!(e["name"], "Untitled document (1).docx");
+        let e = app
+            .req(
+                "POST",
+                "/api/documents",
+                Some(&admin),
+                Some(json!({"kind": "spreadsheet", "name": "Budget"})),
+            )
+            .await
+            .json();
+        assert_eq!(e["name"], "Budget.xlsx");
+        let res = app
+            .req(
+                "POST",
+                "/api/documents",
+                Some(&admin),
+                Some(json!({"kind": "video"})),
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST);
     }
 }

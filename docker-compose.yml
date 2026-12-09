@@ -6,6 +6,8 @@ services:
       - "8080:8080"
     volumes:
       - ./data:/data
+      # Server folders: mount them here and list them in DRIVN_MOUNTS (see .env.example).
+      # - /mnt/media:/mnt/media
     env_file:
       - path: .env
         required: false

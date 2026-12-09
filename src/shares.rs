@@ -203,7 +203,7 @@ async fn shared_with_me(
     Ok(Json(
         sqlx::query_as(
             "SELECT f.id, f.owner_id, f.parent_id, f.name, f.is_dir, f.size, f.mime, f.created_at,
-                    f.modified_at, u.username AS owner, s.can_edit
+                    f.modified_at, f.disk_path, f.mount, f.read_only, u.username AS owner, s.can_edit
              FROM user_shares s JOIN files f ON f.id = s.file_id JOIN users u ON u.id = f.owner_id
              WHERE s.user_id = ? AND f.trashed_at IS NULL ORDER BY s.created_at DESC",
         )

@@ -1,7 +1,7 @@
 /// Column list for `files::Entry`, usable inside `concat!` so SQL stays a static string.
 macro_rules! cols {
     () => {
-        "id, owner_id, parent_id, name, is_dir, size, mime, created_at, modified_at"
+        "id, owner_id, parent_id, name, is_dir, size, mime, created_at, modified_at, disk_path, mount, read_only"
     };
 }
 
@@ -16,7 +16,7 @@ macro_rules! subtree {
 macro_rules! trash_roots {
     () => {
         "SELECT f.id, f.owner_id, f.parent_id, f.name, f.is_dir, f.size, f.mime, f.created_at,
-                f.modified_at, f.trashed_at
+                f.modified_at, f.disk_path, f.mount, f.read_only, f.trashed_at
          FROM files f LEFT JOIN files p ON p.id = f.parent_id
          WHERE f.owner_id = ? AND f.trashed_at IS NOT NULL
            AND (p.id IS NULL OR p.trashed_at IS NULL OR p.trashed_at != f.trashed_at)"
@@ -28,6 +28,7 @@ mod auth;
 mod db;
 mod error;
 mod files;
+mod mounts;
 mod shares;
 mod wopi;
 
@@ -68,6 +69,8 @@ pub struct Config {
     pub office_public_url: Option<String>,
     /// Base URL of Drivn as reachable from the office server.
     pub wopi_base_url: String,
+    /// Server folders shown in the drive (DRIVN_MOUNTS).
+    pub mounts: Vec<mounts::Mount>,
 }
 
 impl Config {
@@ -203,7 +206,11 @@ fn install_tls() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-async fn build_state(data_dir: PathBuf, office_url: Option<String>) -> AppState {
+async fn build_state(
+    data_dir: PathBuf,
+    office_url: Option<String>,
+    mounts: Vec<mounts::Mount>,
+) -> AppState {
     install_tls();
     for sub in ["", "files", "thumbs", "uploads"] {
         let dir = data_dir.join(sub);
@@ -234,6 +241,7 @@ async fn build_state(data_dir: PathBuf, office_url: Option<String>) -> AppState 
         office_public_url: env("DRIVN_OFFICE_PUBLIC_URL").map(|u| u.trim_end_matches('/').into()),
         data_dir,
         secret,
+        mounts,
     };
     AppState {
         db,
@@ -248,7 +256,9 @@ async fn build_state(data_dir: PathBuf, office_url: Option<String>) -> AppState 
 async fn main() {
     let addr = env("DRIVN_ADDR").unwrap_or_else(|| "0.0.0.0:8080".into());
     let data_dir = PathBuf::from(env("DRIVN_DATA_DIR").unwrap_or_else(|| "data".into()));
-    let state = build_state(data_dir, env("DRIVN_OFFICE_URL")).await;
+    let mounts = mounts::parse(&env("DRIVN_MOUNTS").unwrap_or_default())
+        .unwrap_or_else(|e| panic!("invalid DRIVN_MOUNTS: {e}"));
+    let state = build_state(data_dir, env("DRIVN_OFFICE_URL"), mounts).await;
 
     auth::bootstrap_admin(
         &state.db,
@@ -257,6 +267,7 @@ async fn main() {
     )
     .await
     .unwrap_or_else(|e| panic!("failed to create admin from env: {e:?}"));
+    mounts::spawn_scanner(state.clone());
     files::cleanup_stale_uploads(&state)
         .await
         .unwrap_or_else(|e| eprintln!("upload cleanup failed: {e:?}"));
@@ -315,7 +326,13 @@ pub mod testing {
 
         pub async fn with_office(office_url: Option<String>) -> Self {
             let dir = std::env::temp_dir().join(format!("drivn-test-{}", random_token()));
-            let state = build_state(dir.clone(), office_url).await;
+            let state = build_state(dir.clone(), office_url, Vec::new()).await;
+            Self { state, dir }
+        }
+
+        pub async fn with_mounts(mounts: Vec<crate::mounts::Mount>) -> Self {
+            let dir = std::env::temp_dir().join(format!("drivn-test-{}", random_token()));
+            let state = build_state(dir.clone(), None, mounts).await;
             Self { state, dir }
         }
 

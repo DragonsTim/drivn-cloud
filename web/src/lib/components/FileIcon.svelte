@@ -1,6 +1,7 @@
 <script>
 	import {
 		Folder,
+		HardDrive,
 		FileText,
 		FileImage,
 		FileVideo,
@@ -17,6 +18,7 @@
 
 	const kinds = {
 		folder: [Folder, '#5f6368'],
+		mount: [HardDrive, '#5f6368'],
 		image: [FileImage, '#d93025'],
 		video: [FileVideo, '#d93025'],
 		audio: [FileAudio, '#9334e6'],
@@ -30,6 +32,7 @@
 	};
 
 	function kind(item) {
+		if (item.mount) return 'mount';
 		if (item.is_dir) return 'folder';
 		const e = ext(item.name);
 		const m = item.mime || '';
