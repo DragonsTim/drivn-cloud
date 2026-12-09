@@ -43,6 +43,8 @@ async function editAndSave(page, file, marker) {
 	// The editor shows the document only after CheckFileInfo and GetFile passed (token + proof);
 	// retry until typing sticks.
 	for (let attempt = 0; attempt < 24; attempt++) {
+		// A fresh editor session if nothing got saved (the office server may still be restarting).
+		if (attempt > 0 && attempt % 6 === 0) await page.reload();
 		await page.waitForTimeout(5000);
 		// Close welcome/what's-new dialogs that would swallow the typing.
 		await page.keyboard.press('Escape');
